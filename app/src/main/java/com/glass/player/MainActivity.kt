@@ -2545,13 +2545,16 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                     val picWd = (if (rot) size.height else size.width).toFloat()
                                     when (mode) {
                                         4 -> {
-                                            val lv = (vBase - ay / (picH * 0.7f)).coerceIn(0f, 1f)
+                                            val rawV = vBase - ay / (picH * 0.7f)
+                                            val lv = rawV.coerceIn(0f, 1f)
                                             val mx = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
                                             val iv = Math.round(lv * mx)
                                             if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) != iv) {
                                                 audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, iv, 0)
-                                                buzz(hapticView, false)
                                             }
+                                            // هزات أكثر: 60 خطوة على كامل المدى (مستقلة عن عدد درجات الصوت)
+                                            val vi = kotlin.math.floor(rawV * 60f).toInt()
+                                            if (vi != hIdx) { if (hIdx != Int.MIN_VALUE) buzz(hapticView, false); hIdx = vi }
                                             hud = 1; hudLevel = lv
                                         }
                                         5 -> {
@@ -2559,7 +2562,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                             val lv = raw.coerceIn(0.02f, 1f)
                                             setBright(lv)
                                             // الخطوة تُحسب من حركة الإصبع الفعلية (بدون قص عند الحد): الهز يكمل بنفس الفاصل حتى لو المؤشر ممتلئ أو فاضي
-                                            val bi = kotlin.math.floor(raw * 20f).toInt()
+                                            val bi = kotlin.math.floor(raw * 60f).toInt()
                                             if (bi != hIdx) { if (hIdx != Int.MIN_VALUE) buzz(hapticView, false); hIdx = bi }
                                             hud = 2; hudLevel = lv
                                         }
