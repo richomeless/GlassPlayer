@@ -1559,14 +1559,20 @@ fun VideoView(p: Player, modifier: Modifier = Modifier, onView: ((PlayerView) ->
 // إضاءة محيطية حول الفيديو: نأخذ إطار صغير جداً من الفيديو كل ~120ms، ننعّم ألوانه مع الإطار السابق،
 // ونرسمه انعكاس مرآة مضغوط عند أطراف الفيديو (مقعر، ملتصق بالحافة ويتلاشى للخارج) زي iOS
 @Composable
-fun AmbientGlow(pv: PlayerView?, ar: Float, modifier: Modifier = Modifier) {
+fun AmbientGlow(pv: PlayerView?, ar: Float, modifier: Modifier = Modifier, scaleOf: (Float, Float) -> Float = { _, _ -> 1f }) {
     val gw = 16; val gh = 9      // حجم الشبكة اللي نرسمها
     val sw = 80; val sh = 45     // حجم السحب من الفيديو (5x5 بكسل لكل خانة) لتجنب الوميض من أخذ عينات قليلة
     val bmp = remember { android.graphics.Bitmap.createBitmap(gw, gh, android.graphics.Bitmap.Config.ARGB_8888) }
     val tmp = remember { android.graphics.Bitmap.createBitmap(sw, sh, android.graphics.Bitmap.Config.ARGB_8888) }
     val img = remember { bmp.asImageBitmap() }
     var tick by remember { mutableStateOf(0) }
-    val fx = remember { if (Build.VERSION.SDK_INT >= 31) ambientEffect(70f) else null }
+    // التمويه يتعدّل عكس تكبير الفيديو (الشاشة الكاملة تكبّر الطبقة كلها): نفس القدر على الشاشة في الطولي والفل سكرين
+    val fxCache = remember { HashMap<Int, androidx.compose.ui.graphics.RenderEffect>() }
+    fun fxFor(sc: Float): androidx.compose.ui.graphics.RenderEffect? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        val q = Math.round(sc * 8f).coerceAtLeast(2)
+        return fxCache.getOrPut(q) { ambientEffect(70f / (q / 8f)) }
+    }
     LaunchedEffect(pv) {
         if (pv == null) return@LaunchedEffect
         val target = FloatArray(gw * gh * 3)
@@ -1623,7 +1629,7 @@ fun AmbientGlow(pv: PlayerView?, ar: Float, modifier: Modifier = Modifier) {
         }
     }
     Box(modifier.fillMaxSize()
-        .graphicsLayer { renderEffect = fx; compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+        .graphicsLayer { renderEffect = fxFor(scaleOf(size.width, size.height).coerceIn(0.25f, 4f)); compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
         .drawBehind {
             tick   // قراءة الحالة عشان يعاد الرسم مع كل إطار جديد
             val a = if (ar > 0f) ar else 16f / 9f
@@ -1631,7 +1637,11 @@ fun AmbientGlow(pv: PlayerView?, ar: Float, modifier: Modifier = Modifier) {
             if (a > size.width / size.height) { rw = size.width; rh = size.width / a } else { rh = size.height; rw = size.height * a }
             val cx = size.width / 2f; val cy = size.height / 2f
             val x0 = cx - rw / 2f; val y0 = cy - rh / 2f
-            val e = minOf(rw, rh) * 0.24f   // عمق الانعكاس خارج حافة الفيديو
+            // عمق الانعكاس خارج حافة الفيديو: مرجعه حجم الفيديو بالوضع الطولي، ويقسم على تكبير الطبقة عشان يطلع نفس القدر على الشاشة بالفل سكرين
+            val pw = minOf(size.width, size.height); val ph = maxOf(size.width, size.height)
+            val rwP: Float; val rhP: Float
+            if (a > pw / ph) { rwP = pw; rhP = pw / a } else { rhP = ph; rwP = ph * a }
+            val e = minOf(rwP, rhP) * 0.24f / scaleOf(size.width, size.height).coerceIn(0.25f, 4f)
             val xs = floatArrayOf(x0 - e, x0, x0 + rw, x0 + rw + e)
             val ys = floatArrayOf(y0 - e, y0, y0 + rh, y0 + rh + e)
             // 1) انعكاس مرآة لكل حافة مضغوط داخل شريط ضيق: الألوان تتجمّع عند الأطراف (مقعر) وتكمل من لون الحافة نفسها
@@ -2568,9 +2578,11 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                         }
                                         else -> {
                                             val dur = player?.duration ?: 0L
-                                            val t = (seekBase + (ax / picWd * seekSpan).toLong()).coerceIn(0L, if (dur > 0L) dur else seekBase)
+                                            val tRaw = seekBase + (ax / picWd * seekSpan).toLong()
+                                            val t = tRaw.coerceIn(0L, if (dur > 0L) dur else seekBase)
                                             seekTarget = t
-                                            val si = Math.floorDiv(t - seekBase, 2_500L).toInt()   // هزة كل 2.5 ثانية تقديم أو ترجيع
+                                            // الهز يُحسب من حركة الإصبع الفعلية (بدون قص عند بداية/نهاية الفيديو): يستمر طالما السحب مستمر
+                                            val si = Math.floorDiv(tRaw - seekBase, 2_500L).toInt()   // هزة كل 2.5 ثانية تقديم أو ترجيع
                                             if (si != hIdx) { if (hIdx != Int.MIN_VALUE) seekTick(hapticView); hIdx = si }
                                             hud = 3; hudText = (if (t >= seekBase) "+" else "-") + fmtDur(kotlin.math.abs(t - seekBase)) + "   ·   " + fmtDur(t)
                                         }
@@ -2832,7 +2844,12 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                         rotationZ = (if (portrait) 90f * fp else 0f) + limShake.value * 0.12f
                         translationX = panX + fsNowX() + limShake.value; translationY = panY + q * 0.4f * h + fsNowY()
                     }
-                    AmbientGlow(pvRef, vAr, Modifier.graphicsLayer(videoXf))
+                    AmbientGlow(pvRef, vAr, Modifier.graphicsLayer(videoXf), scaleOf = { w, h ->
+                        val fp = fpNow()
+                        val b0 = baseScale(false, w, h)
+                        val b1 = if (h > w) baseScale(true, w, h) else b0
+                        b0.x + (b1.x - b0.x) * fp
+                    })
                     Video(it, Modifier.graphicsLayer(videoXf), onView = { v -> pvRef = v })
                 }
                 // الأزرار تتدور مع الفيديو: نعيد ترتيبها بمقاس الشاشة بعد التدوير
