@@ -71,6 +71,8 @@ private class StreamMux(private val dst: java.io.File, private val cache: java.i
     private val info = android.media.MediaCodec.BufferInfo()
     var failed = false
         private set
+    var err = ""
+        private set
 
     fun add(data: ByteArray) {
         if (failed) return
@@ -121,6 +123,7 @@ private class StreamMux(private val dst: java.io.File, private val cache: java.i
             val frameDur = if (vCount > 1) (maxV - fv) / (vCount - 1) else 33_000L
             offset += (maxV - fv) + frameDur
         } catch (e: Throwable) {
+            if (!failed) err = "${e.javaClass.simpleName}: ${e.message}"
             failed = true
         } finally {
             try { ex.release() } catch (_: Throwable) {}
@@ -136,6 +139,7 @@ private class StreamMux(private val dst: java.io.File, private val cache: java.i
         return try {
             if (failed) { m.release(); false } else { m.stop(); m.release(); true }
         } catch (e: Throwable) {
+            if (err.isEmpty()) err = "${e.javaClass.simpleName}: ${e.message}"
             try { m.release() } catch (_: Throwable) {}
             false
         }
@@ -530,6 +534,7 @@ class DownloadService : Service() {
         progress(j.name, 100, true, "جاري التحويل إلى mp4…", force = true)
         var ok = sm?.finish() ?: false
         if (!ok) {
+            if (sm != null) toast("التحويل المتزامن فشل: ${sm.err.ifEmpty { "بدون سبب" }}")
             out.delete()
             ok = remuxToMp4(tmp, out)
         }
