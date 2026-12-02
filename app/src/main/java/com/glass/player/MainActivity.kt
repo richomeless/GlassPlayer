@@ -141,6 +141,9 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
+// تبويب التنزيلات: اسم خاص ضمن قائمة الصفحات (يسار "كل الفيديوهات")
+const val DL_KEY = "\u0001dl"
+
 data class Channel(val name: String, val url: String, val logo: String = "", val ref: String = "", val ua: String = "")
 
 class Store(ctx: Context) {
@@ -1744,9 +1747,9 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     val store = remember { Store(ctx) }
     var folders by remember { mutableStateOf(listOf<String>()) }
     // التبويبات: "" = كل الفيديوهات، وبعدها مجلد مجلد
-    val lists = remember(folders) { listOf("") + folders }
+    val lists = remember(folders) { listOf(DL_KEY, "") + folders }
     var favs by remember { mutableStateOf(store.favs()) }
-    var tab by remember { mutableStateOf(0) }
+    var tab by remember { mutableStateOf(1) }
     var channels by remember { mutableStateOf(listOf<Channel>()) }
     var loading by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf("") }
@@ -1880,8 +1883,8 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     // حالة الشبكة هنا فوق عشان ترجع لنفس المكان بعد الخروج من القناة
     fun gridFor(name: String) = listGrids.getOrPut(name) { LazyGridState() }
     // الصفحة i = القائمة i (كل قائمة صفحة حقيقية، والسحب بينها حي)
-    val pager = rememberPagerState(initialPage = 0, pageCount = { lists.size })
-    var mainTab by remember { mutableStateOf(0) }
+    val pager = rememberPagerState(initialPage = 1, pageCount = { lists.size })
+    var mainTab by remember { mutableStateOf(1) }
     LaunchedEffect(tab) {
         if (tab >= 0) mainTab = tab
         val target = tab
@@ -1946,6 +1949,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
             val cp = pager.settledPage
             for (pg in listOf(cp, cp - 1, cp + 1)) {
                 val name = lists.getOrNull(pg) ?: continue
+                if (name == DL_KEY) continue
                 if (pg == cp || listChannels[name] == null) {
                     listChannels[name] = withContext(Dispatchers.IO) { loadVideos(ctx, name) }
                 }
@@ -2276,6 +2280,10 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                         }, userScrollEnabled = false, beyondViewportPageCount = 1) { page ->
                         val isFavPage = false
                         val listName = lists.getOrNull(page) ?: ""
+                        if (listName == DL_KEY) {
+                            DownloadsPage(hh) { ch -> start(ch, null) }
+                            return@HorizontalPager
+                        }
                         val pageSrc = if (isFavPage) favs else listChannels[listName]
                         val smode = sorts[if (isFavPage) "fav" else "f:$listName"] ?: 0
                         val shownList = remember(isFavPage, pageSrc, smode, counts) {
@@ -2402,7 +2410,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                             val sideW = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp / 2).dp
                             Spacer(Modifier.width(sideW))
                             lists.forEachIndexed { i, u ->
-                                val label = if (u.isEmpty()) "كل الفيديوهات" else u
+                                val label = if (u == DL_KEY) "التنزيلات" else if (u.isEmpty()) "كل الفيديوهات" else u
                                 Chip(label.take(24), { (1f - kotlin.math.abs(pagePos() - i)).coerceIn(0f, 1f) },
                                     Modifier.onGloballyPositioned { val o = Offset(it.positionInParent().x, it.size.width.toFloat()); if (chipPos[i] != o) chipPos[i] = o }) { tab = i }
                             }
