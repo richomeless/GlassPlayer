@@ -68,6 +68,7 @@ class DownloadService : Service() {
     @Volatile private var curRow: Uri? = null
     @Volatile private var curUrl = ""
     @Volatile private var curTmp: java.io.File? = null
+    @Volatile private var curTmp2: java.io.File? = null
     private var doneId = 5000
 
     companion object {
@@ -225,6 +226,8 @@ class DownloadService : Service() {
             curUrl = ""
             try { curTmp?.delete() } catch (_: Throwable) {}
             curTmp = null
+            try { curTmp2?.delete() } catch (_: Throwable) {}
+            curTmp2 = null
         }
     }
 
@@ -408,7 +411,7 @@ class DownloadService : Service() {
                 bytes += d.size
             }
             var done = 0
-            for (chunk in pl.segs.chunked(4)) {
+            for (chunk in pl.segs.chunked(8)) {
                 val parts = coroutineScope { chunk.map { s -> async(Dispatchers.IO) { load(s) } }.awaitAll() }
                 for (p in parts) { o.write(p); bytes += p.size }
                 done += chunk.size
@@ -419,11 +422,10 @@ class DownloadService : Service() {
         // شرائح fMP4 تطلع ملف mp4 جاهز. شرائح TS نحوّلها لـ mp4 (بدون إعادة ترميز) وإذا فشل التحويل نحفظها ts
         if (pl.initSeg != null) return saveTmp(tmp, fileName(j.name, "mp4"), "video/mp4")
         progress(j.name, 100, true, "جاري التحويل إلى mp4…", force = true)
-        val mp4Name = fileName(j.name, "mp4")
-        val uri = createRow(mp4Name, "video/mp4")
-        curRow = uri
-        if (remuxToMp4(tmp, uri)) return Triple(uri, "video/mp4", mp4Name)
-        discard()
+        // نحوّل داخل التخزين المؤقت (سريع) ثم ننسخ الناتج دفعة وحدة لمكتبة الفيديو: الكتابة المباشرة على MediaStore بطيئة
+        val out = java.io.File(cacheDir, "dl_${System.currentTimeMillis()}.mp4")
+        curTmp2 = out
+        if (remuxToMp4(tmp, out)) return saveTmp(out, fileName(j.name, "mp4"), "video/mp4")
         toast("ما قدرت أحوّله لـ mp4، انحفظ بصيغة ts")
         return saveTmp(tmp, fileName(j.name, "ts"), "video/mp2t")
     }
@@ -431,19 +433,17 @@ class DownloadService : Service() {
     private fun saveTmp(tmp: java.io.File, name: String, mime: String): Triple<Uri, String, String> {
         val uri = createRow(name, mime)
         curRow = uri
-        tmp.inputStream().use { i -> contentResolver.openOutputStream(uri)!!.use { o -> i.copyTo(o, 1 shl 17) } }
+        tmp.inputStream().use { i -> contentResolver.openOutputStream(uri)!!.use { o -> i.copyTo(o, 1 shl 20) } }
         return Triple(uri, mime, name)
     }
 
     // تحويل TS إلى MP4 بدون إعادة ترميز (MediaExtractor + MediaMuxer). يدعم H.264 / H.265 / AAC
-    private fun remuxToMp4(src: java.io.File, dst: Uri): Boolean {
+    private fun remuxToMp4(src: java.io.File, dst: java.io.File): Boolean {
         val ex = android.media.MediaExtractor()
         var mux: android.media.MediaMuxer? = null
-        var pfd: android.os.ParcelFileDescriptor? = null
         try {
             ex.setDataSource(src.path)
-            pfd = contentResolver.openFileDescriptor(dst, "rw") ?: return false
-            val m = android.media.MediaMuxer(pfd.fileDescriptor, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val m = android.media.MediaMuxer(dst.path, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             mux = m
             val map = HashMap<Int, Int>()
             var bufSize = 4 shl 20
@@ -477,7 +477,6 @@ class DownloadService : Service() {
             return false
         } finally {
             try { mux?.release() } catch (_: Throwable) {}
-            try { pfd?.close() } catch (_: Throwable) {}
             ex.release()
         }
     }
