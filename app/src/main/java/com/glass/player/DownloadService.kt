@@ -67,6 +67,7 @@ class DownloadService : Service() {
     private var started = false
     @Volatile private var curRow: Uri? = null
     @Volatile private var curUrl = ""
+    @Volatile private var curTmp: java.io.File? = null
     private var doneId = 5000
 
     companion object {
@@ -222,6 +223,8 @@ class DownloadService : Service() {
             notifyFail(j.name, msg)
         } finally {
             curUrl = ""
+            try { curTmp?.delete() } catch (_: Throwable) {}
+            curTmp = null
         }
     }
 
@@ -382,11 +385,8 @@ class DownloadService : Service() {
         if (pl.segs.isEmpty()) throw IOException("قائمة التشغيل فاضية")
         if (audioSeparate) toast("هذا الرابط صوته ملف منفصل: التحميل راح يكون بدون صوت")
 
-        val ext = if (pl.initSeg != null) "mp4" else "ts"
-        val mime = if (ext == "mp4") "video/mp4" else "video/mp2t"
-        val name = fileName(j.name, ext)
-        val uri = createRow(name, mime)
-        curRow = uri
+        val tmp = java.io.File(cacheDir, "dl_${System.currentTimeMillis()}.part")
+        curTmp = tmp
 
         val keys = ConcurrentHashMap<String, ByteArray>()
         suspend fun load(s: Seg): ByteArray {
@@ -401,7 +401,7 @@ class DownloadService : Service() {
 
         var bytes = 0L
         val total = pl.segs.size
-        BufferedOutputStream(contentResolver.openOutputStream(uri)!!, 1 shl 17).use { o ->
+        BufferedOutputStream(java.io.FileOutputStream(tmp), 1 shl 17).use { o ->
             pl.initSeg?.let { m ->
                 val d = load(m)
                 o.write(d)
@@ -415,7 +415,71 @@ class DownloadService : Service() {
                 progress(j.name, done * 100 / total, false, "$done/$total  •  ${mb(bytes)}")
             }
         }
+
+        // شرائح fMP4 تطلع ملف mp4 جاهز. شرائح TS نحوّلها لـ mp4 (بدون إعادة ترميز) وإذا فشل التحويل نحفظها ts
+        if (pl.initSeg != null) return saveTmp(tmp, fileName(j.name, "mp4"), "video/mp4")
+        progress(j.name, 100, true, "جاري التحويل إلى mp4…", force = true)
+        val mp4Name = fileName(j.name, "mp4")
+        val uri = createRow(mp4Name, "video/mp4")
+        curRow = uri
+        if (remuxToMp4(tmp, uri)) return Triple(uri, "video/mp4", mp4Name)
+        discard()
+        toast("ما قدرت أحوّله لـ mp4، انحفظ بصيغة ts")
+        return saveTmp(tmp, fileName(j.name, "ts"), "video/mp2t")
+    }
+
+    private fun saveTmp(tmp: java.io.File, name: String, mime: String): Triple<Uri, String, String> {
+        val uri = createRow(name, mime)
+        curRow = uri
+        tmp.inputStream().use { i -> contentResolver.openOutputStream(uri)!!.use { o -> i.copyTo(o, 1 shl 17) } }
         return Triple(uri, mime, name)
+    }
+
+    // تحويل TS إلى MP4 بدون إعادة ترميز (MediaExtractor + MediaMuxer). يدعم H.264 / H.265 / AAC
+    private fun remuxToMp4(src: java.io.File, dst: Uri): Boolean {
+        val ex = android.media.MediaExtractor()
+        var mux: android.media.MediaMuxer? = null
+        var pfd: android.os.ParcelFileDescriptor? = null
+        try {
+            ex.setDataSource(src.path)
+            pfd = contentResolver.openFileDescriptor(dst, "rw") ?: return false
+            val m = android.media.MediaMuxer(pfd.fileDescriptor, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            mux = m
+            val map = HashMap<Int, Int>()
+            var bufSize = 4 shl 20
+            for (i in 0 until ex.trackCount) {
+                val f = ex.getTrackFormat(i)
+                val mt = f.getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                if (mt == "video/avc" || mt == "video/hevc" || mt == "audio/mp4a-latm") {
+                    map[i] = m.addTrack(f)
+                    ex.selectTrack(i)
+                    if (f.containsKey(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)) bufSize = maxOf(bufSize, f.getInteger(android.media.MediaFormat.KEY_MAX_INPUT_SIZE))
+                }
+            }
+            if (map.isEmpty()) return false
+            m.start()
+            val buf = java.nio.ByteBuffer.allocate(bufSize)
+            val info = android.media.MediaCodec.BufferInfo()
+            val base = ex.sampleTime
+            while (true) {
+                val n = ex.readSampleData(buf, 0)
+                if (n < 0) break
+                val ti = map[ex.sampleTrackIndex]
+                if (ti != null) {
+                    info.set(0, n, (ex.sampleTime - base).coerceAtLeast(0L), ex.sampleFlags and android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                    m.writeSampleData(ti, buf, info)
+                }
+                ex.advance()
+            }
+            m.stop()
+            return true
+        } catch (e: Throwable) {
+            return false
+        } finally {
+            try { mux?.release() } catch (_: Throwable) {}
+            try { pfd?.close() } catch (_: Throwable) {}
+            ex.release()
+        }
     }
 
     private fun pickVariant(text: String, base: String): Pair<String, Boolean> {
