@@ -16,6 +16,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +57,89 @@ private const val ACT_CANCEL = "glass.dl.cancel"
 private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "flv", "3gp", "wmv", "mpg", "mpeg")
 private val NAME_EXTS = VIDEO_EXTS + setOf("m3u8", "m3u", "mpd", "php", "html", "htm")
 
-private class DlJob(val name: String, val url: String)
+// ───────────── حالة التنزيلات المشتركة بين الخدمة والواجهة ─────────────
+class DlItem(val id: Long, val name: String, val url: String) {
+    var state by androidx.compose.runtime.mutableIntStateOf(0)      // 0 بالانتظار، 1 جاري، 2 تم، 3 فشل، 4 ملغي
+    var pct by androidx.compose.runtime.mutableIntStateOf(0)        // -1 = غير معروف
+    var bytes by androidx.compose.runtime.mutableLongStateOf(0L)
+    var total by androidx.compose.runtime.mutableLongStateOf(0L)    // 0 = غير معروف
+    var estimated by androidx.compose.runtime.mutableStateOf(false) // الحجم الكلي تقديري (m3u8)
+    var speed by androidx.compose.runtime.mutableLongStateOf(0L)    // بايت بالثانية
+    var note by androidx.compose.runtime.mutableStateOf("")         // المرحلة أو سبب الفشل
+    var uri by androidx.compose.runtime.mutableStateOf("")          // رابط الملف بعد الاكتمال
+    var doneAt by androidx.compose.runtime.mutableLongStateOf(0L)
+    var lastBytes = 0L
+    var lastT = 0L
+}
+
+object Downloads {
+    val items = androidx.compose.runtime.mutableStateListOf<DlItem>()   // الأحدث أول
+    private var nextId = 1L
+    private var loaded = false
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE)
+
+    // سجل التنزيلات المكتملة يتحمّل مرة وحدة
+    @Synchronized fun init(ctx: Context) {
+        if (loaded) return
+        loaded = true
+        (prefs(ctx).getString("dl_hist", "") ?: "").split("\n").filter { it.isNotBlank() }.forEach { l ->
+            val f = l.split("\t")
+            if (f.size >= 5) {
+                val it = DlItem(nextId++, f[0], "")
+                it.uri = f[1]; it.bytes = f[2].toLongOrNull() ?: 0L; it.total = it.bytes
+                it.doneAt = f[3].toLongOrNull() ?: 0L; it.state = 2; it.pct = 100
+                items.add(it)
+            }
+        }
+    }
+
+    fun add(name: String, url: String): DlItem {
+        val it = DlItem(nextId++, name, url)
+        items.add(0, it)
+        return it
+    }
+
+    private fun save(ctx: Context) {
+        val done = items.filter { it.state == 2 && it.uri.isNotEmpty() }.take(200)
+        prefs(ctx).edit().putString("dl_hist", done.joinToString("\n") {
+            "${it.name.replace("\t", " ").replace("\n", " ")}\t${it.uri}\t${it.bytes}\t${it.doneAt}\t"
+        }).apply()
+    }
+
+    fun finished(ctx: Context, it: DlItem, uri: Uri, finalName: String, size: Long) {
+        it.uri = uri.toString(); it.bytes = size; it.total = size; it.pct = 100
+        it.doneAt = System.currentTimeMillis(); it.speed = 0L; it.note = ""; it.state = 2
+        save(ctx)
+    }
+
+    // إزالة من القائمة فقط (الملف نفسه يبقى بالمعرض)
+    fun remove(ctx: Context, it: DlItem) {
+        items.remove(it)
+        save(ctx)
+    }
+
+    // تحديث الأرقام مع حساب السرعة (متوسط ناعم كل ~700ms)
+    fun track(it: DlItem, bytes: Long, total: Long, pct: Int, estimated: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (it.lastT == 0L) { it.lastT = now; it.lastBytes = bytes }
+        val dt = now - it.lastT
+        if (dt >= 700L) {
+            val inst = (bytes - it.lastBytes) * 1000L / dt
+            it.speed = if (it.speed == 0L) inst else (it.speed * 6 + inst * 4) / 10
+            it.lastT = now; it.lastBytes = bytes
+        }
+        it.bytes = bytes; it.total = total; it.pct = pct; it.estimated = estimated
+    }
+}
+
+fun fmtSize(n: Long): String = when {
+    n >= 1L shl 30 -> String.format(Locale.US, "%.2f GB", n / 1073741824.0)
+    n >= 1L shl 20 -> String.format(Locale.US, "%.1f MB", n / 1048576.0)
+    else -> String.format(Locale.US, "%d KB", n / 1024)
+}
+
+private class DlJob(val name: String, val url: String, val item: DlItem)
 private class KeyInfo(val uri: String, val iv: ByteArray?)
 private class Seg(val url: String, val range: String?, val seq: Long, val key: KeyInfo?)
 private class MediaPl(val segs: List<Seg>, val initSeg: Seg?, val live: Boolean)
@@ -156,11 +240,17 @@ class DownloadService : Service() {
     private var started = false
     @Volatile private var curRow: Uri? = null
     @Volatile private var curUrl = ""
+    @Volatile private var curItem: DlItem? = null
+    @Volatile private var curJob: Job? = null
     @Volatile private var curTmp: java.io.File? = null
     @Volatile private var curTmp2: java.io.File? = null
     private var doneId = 5000
 
     companion object {
+        fun cancel(ctx: Context, id: Long) {
+            ctx.startService(Intent(ctx, DownloadService::class.java).setAction(ACT_CANCEL).putExtra("id", id))
+        }
+
         fun enqueue(ctx: Context, name: String, url: String) {
             val i = Intent(ctx, DownloadService::class.java).putExtra("name", name).putExtra("url", url)
             ctx.startForegroundService(i)
@@ -171,14 +261,25 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannels()
+        Downloads.init(applicationContext)
         if (!started) {
             started = true
             startForeground(NID_FG, progNotif("جاري التجهيز…", 0, true, ""), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         }
         if (intent?.action == ACT_CANCEL) {
-            queue.clear()
-            worker?.cancel()
-            toast("تم إلغاء التحميل")
+            val id = intent.getLongExtra("id", -1L)
+            if (id >= 0L) {
+                // إلغاء تنزيل واحد: الشغّال نقطع مهمته، والمنتظر نشيله من الدور
+                val q = queue.firstOrNull { it.item.id == id }
+                if (q != null) { queue.remove(q); q.item.state = 4 }
+                else if (curItem?.id == id) curJob?.cancel()
+            } else {
+                // إلغاء الكل (زر الإشعار)
+                queue.forEach { it.item.state = 4 }
+                queue.clear()
+                worker?.cancel()
+                toast("تم إلغاء التحميل")
+            }
             if (worker == null) finishIfIdle()
             return START_NOT_STICKY
         }
@@ -188,8 +289,8 @@ class DownloadService : Service() {
         if (url == curUrl || queue.any { it.url == url }) {
             toast("هذا الفيديو قيد التحميل أصلاً")
         } else {
-            queue.add(DlJob(name, url))
-            toast("بدأ التحميل… تابع التقدم من الإشعار")
+            queue.add(DlJob(name, url, Downloads.add(name, url)))
+            toast("بدأ التحميل… تابعه من تبويب التنزيلات")
         }
         ensureWorker()
         return START_NOT_STICKY
@@ -210,7 +311,10 @@ class DownloadService : Service() {
             try {
                 while (true) {
                     val j = queue.poll() ?: break
-                    runOne(j)
+                    val child = launch { runOne(j) }
+                    curJob = child
+                    child.join()
+                    curJob = null
                 }
             } finally {
                 withContext(NonCancellable + Dispatchers.Main) {
@@ -296,23 +400,31 @@ class DownloadService : Service() {
     private suspend fun runOne(j: DlJob) {
         curRow = null
         curUrl = j.url
+        curItem = j.item
+        j.item.state = 1
+        j.item.note = "جاري الاتصال…"
         try {
             progress(j.name, 0, true, "جاري الاتصال…", force = true)
             val r = doDownload(j)
             contentResolver.update(r.first, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
             curRow = null
+            val size = try { contentResolver.openFileDescriptor(r.first, "r")?.use { it.statSize } ?: j.item.bytes } catch (_: Throwable) { j.item.bytes }
+            Downloads.finished(applicationContext, j.item, r.first, r.third, size)
             notifyDone(r.third, r.first, r.second)
             toast("تم الحفظ في Movies/GlassPlayer")
         } catch (e: CancellationException) {
             discard()
+            j.item.state = 4; j.item.speed = 0L; j.item.note = ""
             throw e
         } catch (e: Throwable) {
             discard()
             val msg = e.message ?: e.javaClass.simpleName
+            j.item.state = 3; j.item.speed = 0L; j.item.note = msg
             toast("فشل التحميل: $msg")
             notifyFail(j.name, msg)
         } finally {
             curUrl = ""
+            curItem = null
             try { curTmp?.delete() } catch (_: Throwable) {}
             curTmp = null
             try { curTmp2?.delete() } catch (_: Throwable) {}
@@ -402,6 +514,7 @@ class DownloadService : Service() {
                 o.write(buf, 0, r)
                 got += r
                 currentCoroutineContext().ensureActive()
+                Downloads.track(j.item, got, if (total > 0) total else 0L, if (total > 0) (got * 100 / total).toInt() else -1)
                 if (total > 0) progress(j.name, (got * 100 / total).toInt(), false, "${mb(got)} / ${mb(total)}")
                 else progress(j.name, 0, true, mb(got))
             }
@@ -523,6 +636,7 @@ class DownloadService : Service() {
                     bytes += p.size
                     sem.release()
                     done++
+                    Downloads.track(j.item, bytes, if (done >= 3) bytes * total / done else 0L, done * 100 / total, estimated = true)
                     progress(j.name, done * 100 / total, false, "$done/$total  •  ${mb(bytes)}")
                 }
             }
@@ -531,6 +645,7 @@ class DownloadService : Service() {
 
         // شرائح fMP4 تطلع ملف mp4 جاهز. شرائح TS نحوّلها لـ mp4 حقيقي بدون إعادة ترميز، وإذا فشل نحفظها ts
         if (pl.initSeg != null) return saveTmp(tmp, fileName(j.name, "mp4"), "video/mp4")
+        j.item.note = "جاري التحويل إلى mp4…"; j.item.speed = 0L
         progress(j.name, 100, true, "جاري التحويل إلى mp4…", force = true)
         var ok = sm?.finish() ?: false
         if (!ok) {
@@ -543,10 +658,11 @@ class DownloadService : Service() {
             toast("ما قدرت أحوّله لـ mp4، انحفظ بصيغة ts")
             return saveTmp(tmp, fileName(j.name, "ts"), "video/mp2t")
         }
+        j.item.note = "جاري الحفظ…"
         progress(j.name, 100, true, "جاري الحفظ…", force = true)
         val r = saveTmp(out, fileName(j.name, "mp4"), "video/mp4")
         val t3 = System.currentTimeMillis()
-        toast("تحميل ${(t1 - t0) / 1000}ث • تحويل ${(t2 - t1) / 1000}ث • حفظ ${(t3 - t2) / 1000}ث")
+        toast("تحميل ${(t1 - t0) / 1000}ث • تحويل ${(t2 - t1) / 1000}ث • حفظ ${(t3 - t2) / 1000}ث" + (if (sm != null && sm.err.isNotEmpty()) "\nالمتزامن فشل: ${sm.err}" else ""))
         return r
     }
 
