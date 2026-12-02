@@ -1197,6 +1197,7 @@ val IPip = mkIcon("M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88
 val ISort = mkIcon("M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z")
 val IGear = mkIcon("M19.14,12.94c0.04,-0.3 0.06,-0.61 0.06,-0.94c0,-0.32 -0.02,-0.64 -0.07,-0.94l2.03,-1.58c0.18,-0.14 0.23,-0.41 0.12,-0.61l-1.92,-3.32c-0.12,-0.22 -0.37,-0.29 -0.59,-0.22l-2.39,0.96c-0.5,-0.38 -1.03,-0.7 -1.62,-0.94L14.4,2.81c-0.04,-0.24 -0.24,-0.41 -0.48,-0.41h-3.84c-0.24,0 -0.43,0.17 -0.47,0.41L9.25,5.35C8.66,5.59 8.12,5.92 7.63,6.29L5.24,5.33c-0.22,-0.08 -0.47,0 -0.59,0.22L2.74,8.87C2.62,9.08 2.66,9.34 2.86,9.48l2.03,1.58C4.84,11.36 4.8,11.69 4.8,12s0.02,0.64 0.07,0.94l-2.03,1.58c-0.18,0.14 -0.23,0.41 -0.12,0.61l1.92,3.32c0.12,0.22 0.37,0.29 0.59,0.22l2.39,-0.96c0.5,0.38 1.03,0.7 1.62,0.94l0.36,2.54c0.05,0.24 0.24,0.41 0.48,0.41h3.84c0.24,0 0.44,-0.17 0.47,-0.41l0.36,-2.54c0.59,-0.24 1.13,-0.56 1.62,-0.94l2.39,0.96c0.22,0.08 0.47,0 0.59,-0.22l1.92,-3.32c0.12,-0.22 0.07,-0.47 -0.12,-0.61L19.14,12.94zM12,15.6c-1.98,0 -3.6,-1.62 -3.6,-3.6s1.62,-3.6 3.6,-3.6s3.6,1.62 3.6,3.6S13.98,15.6 12,15.6z")
 val IChev = mkIcon("M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z")
+val IDownload = mkIcon("M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z")
 val IMore = mkIcon("M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z")
 val IHead = mkIcon("M12 1c-4.97 0-9 4.03-9 9v7c0 1.66 1.34 3 3 3h3v-8H5v-2c0-3.87 3.13-7 7-7s7 3.13 7 7v2h-4v8h3c1.66 0 3-1.34 3-3v-7c0-4.97-4.03-9-9-9z")
 val IRew = mkIcon("M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z")
@@ -1399,7 +1400,7 @@ fun PlayButton(playing: Boolean, modifier: Modifier = Modifier, diameter: Dp = 8
 // (الاسم يُرسم داخل نفس نافذة القائمة: النافذة المتداخلة كانت تنحسب إحداثياتها من بداية نافذة القائمة فتطلع بيسار الشاشة)
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun MenuIcon(icon: ImageVector, label: String, on: Boolean, onHint: (String) -> Unit, onClick: () -> Unit) {
+fun MenuIcon(icon: ImageVector, label: String, on: Boolean, onHint: (String) -> Unit, action: Boolean = false, onClick: () -> Unit) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Box(
         Modifier.size(46.dp)
@@ -1410,7 +1411,7 @@ fun MenuIcon(icon: ImageVector, label: String, on: Boolean, onHint: (String) -> 
                 onLongClick = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); onHint(label) }
             ),
         contentAlignment = Alignment.Center
-    ) { Icon(icon, contentDescription = label, tint = Color.White.copy(if (on) 1f else 0.45f), modifier = Modifier.size(24.dp)) }
+    ) { Icon(icon, contentDescription = label, tint = Color.White.copy(if (on || action) 1f else 0.45f), modifier = Modifier.size(24.dp)) }
 }
 
 // يوسّع العنصر لحافتي الشاشة (يتجاوز هامش الأب الأفقي) عشان ما ينقص طرفه عند الحواف
@@ -2953,6 +2954,12 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                                     MenuIcon(ITouch, "الإيماءات", on = swipeOn, onHint = { hint = it }) { buzz(hapticView, false); swipeOn = !swipeOn; store.setSwipeGestures(swipeOn) }
                                                     MenuIcon(ISpeed, "السرعة", on = speed != 1f, onHint = { hint = it }) { buzz(hapticView, false); menuPage = 1 }
                                                     MenuIcon(if (pipMode) IPip else IHead, if (pipMode) "نافذة عائمة" else "صوت بالخلفية", on = true, onHint = { hint = it }) { buzz(hapticView, false); pipMode = !pipMode; store.setPipMode(pipMode) }
+                                                    // تحميل الفيديو: يظهر بس لو الفيديو رابط ويب (مباشر أو m3u8)
+                                                    if (c.url.startsWith("http", ignoreCase = true))
+                                                        MenuIcon(IDownload, "تحميل الفيديو", on = false, onHint = { hint = it }, action = true) {
+                                                            buzz(hapticView, false); menu = false
+                                                            DownloadService.enqueue(ctx, c.name, c.url)
+                                                        }
                                                 } else {
                                                     MenuIcon(ISpeed, "السرعة", on = false, onHint = { hint = it }) { buzz(hapticView, false); menuPage = 0 }
                                                     listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { sp ->
