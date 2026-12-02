@@ -388,8 +388,10 @@ class DownloadService : Service() {
         if (pl.segs.isEmpty()) throw IOException("قائمة التشغيل فاضية")
         if (audioSeparate) toast("هذا الرابط صوته ملف منفصل: التحميل راح يكون بدون صوت")
 
-        val tmp = java.io.File(cacheDir, "dl_${System.currentTimeMillis()}.part")
-        curTmp = tmp
+        // نحفظ الشرائح مدموجة مباشرة باسم mp4 بدون أي تحويل (أسرع طريقة). المشغلات تتعرف على المحتوى من داخله
+        val name = fileName(j.name, "mp4")
+        val uri = createRow(name, "video/mp4")
+        curRow = uri
 
         val keys = ConcurrentHashMap<String, ByteArray>()
         suspend fun load(s: Seg): ByteArray {
@@ -404,7 +406,7 @@ class DownloadService : Service() {
 
         var bytes = 0L
         val total = pl.segs.size
-        BufferedOutputStream(java.io.FileOutputStream(tmp), 1 shl 17).use { o ->
+        BufferedOutputStream(contentResolver.openOutputStream(uri)!!, 1 shl 18).use { o ->
             pl.initSeg?.let { m ->
                 val d = load(m)
                 o.write(d)
@@ -418,67 +420,7 @@ class DownloadService : Service() {
                 progress(j.name, done * 100 / total, false, "$done/$total  •  ${mb(bytes)}")
             }
         }
-
-        // شرائح fMP4 تطلع ملف mp4 جاهز. شرائح TS نحوّلها لـ mp4 (بدون إعادة ترميز) وإذا فشل التحويل نحفظها ts
-        if (pl.initSeg != null) return saveTmp(tmp, fileName(j.name, "mp4"), "video/mp4")
-        progress(j.name, 100, true, "جاري التحويل إلى mp4…", force = true)
-        // نحوّل داخل التخزين المؤقت (سريع) ثم ننسخ الناتج دفعة وحدة لمكتبة الفيديو: الكتابة المباشرة على MediaStore بطيئة
-        val out = java.io.File(cacheDir, "dl_${System.currentTimeMillis()}.mp4")
-        curTmp2 = out
-        if (remuxToMp4(tmp, out)) return saveTmp(out, fileName(j.name, "mp4"), "video/mp4")
-        toast("ما قدرت أحوّله لـ mp4، انحفظ بصيغة ts")
-        return saveTmp(tmp, fileName(j.name, "ts"), "video/mp2t")
-    }
-
-    private fun saveTmp(tmp: java.io.File, name: String, mime: String): Triple<Uri, String, String> {
-        val uri = createRow(name, mime)
-        curRow = uri
-        tmp.inputStream().use { i -> contentResolver.openOutputStream(uri)!!.use { o -> i.copyTo(o, 1 shl 20) } }
-        return Triple(uri, mime, name)
-    }
-
-    // تحويل TS إلى MP4 بدون إعادة ترميز (MediaExtractor + MediaMuxer). يدعم H.264 / H.265 / AAC
-    private fun remuxToMp4(src: java.io.File, dst: java.io.File): Boolean {
-        val ex = android.media.MediaExtractor()
-        var mux: android.media.MediaMuxer? = null
-        try {
-            ex.setDataSource(src.path)
-            val m = android.media.MediaMuxer(dst.path, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            mux = m
-            val map = HashMap<Int, Int>()
-            var bufSize = 4 shl 20
-            for (i in 0 until ex.trackCount) {
-                val f = ex.getTrackFormat(i)
-                val mt = f.getString(android.media.MediaFormat.KEY_MIME) ?: continue
-                if (mt == "video/avc" || mt == "video/hevc" || mt == "audio/mp4a-latm") {
-                    map[i] = m.addTrack(f)
-                    ex.selectTrack(i)
-                    if (f.containsKey(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)) bufSize = maxOf(bufSize, f.getInteger(android.media.MediaFormat.KEY_MAX_INPUT_SIZE))
-                }
-            }
-            if (map.isEmpty()) return false
-            m.start()
-            val buf = java.nio.ByteBuffer.allocate(bufSize)
-            val info = android.media.MediaCodec.BufferInfo()
-            val base = ex.sampleTime
-            while (true) {
-                val n = ex.readSampleData(buf, 0)
-                if (n < 0) break
-                val ti = map[ex.sampleTrackIndex]
-                if (ti != null) {
-                    info.set(0, n, (ex.sampleTime - base).coerceAtLeast(0L), ex.sampleFlags and android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME)
-                    m.writeSampleData(ti, buf, info)
-                }
-                ex.advance()
-            }
-            m.stop()
-            return true
-        } catch (e: Throwable) {
-            return false
-        } finally {
-            try { mux?.release() } catch (_: Throwable) {}
-            ex.release()
-        }
+        return Triple(uri, "video/mp4", name)
     }
 
     private fun pickVariant(text: String, base: String): Pair<String, Boolean> {
