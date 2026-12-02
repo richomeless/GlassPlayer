@@ -2023,6 +2023,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         player?.let { p ->
             val md = MediaMetadata.Builder().setTitle(cleanName(c.name)).build()
             val item = MediaItem.Builder().setUri(c.url).setMediaMetadata(md).build()
+            trace("PLAY ${c.url.take(160)}")
             // نكمل من آخر موضع وقفت عنده
             // احتياط: لو مسار الفيديو كان مطفي (وضع الصوت فقط بالخلفية) نشغّله قبل التشغيل، وإلا يطلع صوت بدون صورة
             if (p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)) {

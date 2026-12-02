@@ -323,10 +323,12 @@ class DownloadService : Service() {
         try {
             progress(j.name, 0, true, "جاري الاتصال…", force = true)
             val r = doDownload(j)
+            trace("DL done name=${r.third} mime=${r.second}")
             contentResolver.update(r.first, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
             curRow = null
             val size = try { contentResolver.openFileDescriptor(r.first, "r")?.use { it.statSize } ?: j.item.bytes } catch (_: Throwable) { j.item.bytes }
             Downloads.finished(applicationContext, j.item, r.first, r.third, size)
+            describeFile(r.first)
             notifyDone(r.third, r.first, r.second)
             toast("تم الحفظ في Movies/GlassPlayer")
         } catch (e: CancellationException) {
@@ -336,6 +338,7 @@ class DownloadService : Service() {
         } catch (e: Throwable) {
             discard()
             val msg = e.message ?: e.javaClass.simpleName
+            trace("DL fail", e)
             j.item.state = 3; j.item.speed = 0L; j.item.note = msg
             toast("فشل التحميل: $msg")
             notifyFail(j.name, msg)
@@ -346,6 +349,27 @@ class DownloadService : Service() {
             curTmp = null
             try { curTmp2?.delete() } catch (_: Throwable) {}
             curTmp2 = null
+        }
+    }
+
+    // تشخيص: نسجّل في سجل التطبيق شكل الملف النهائي (أول بايتات + مسارات الفيديو والصوت) عشان نعرف ليش ما يشتغل
+    private fun describeFile(uri: Uri) {
+        try {
+            val head = ByteArray(32)
+            val n = contentResolver.openInputStream(uri)?.use { it.read(head) } ?: -1
+            trace("DL file head=" + head.take(maxOf(n, 0)).joinToString("") { String.format("%02x", it) })
+            val r = android.media.MediaMetadataRetriever()
+            try {
+                r.setDataSource(applicationContext, uri)
+                trace("DL file mime=${r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_MIMETYPE)} dur=${r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)} video=${r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)} audio=${r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)} size=${r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)}x${r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)}")
+            } finally { r.release() }
+            val ex = android.media.MediaExtractor()
+            try {
+                ex.setDataSource(applicationContext, uri, null)
+                for (i in 0 until ex.trackCount) trace("DL track $i ${ex.getTrackFormat(i)}")
+            } finally { ex.release() }
+        } catch (e: Throwable) {
+            trace("DL describe failed", e)
         }
     }
 
@@ -404,6 +428,7 @@ class DownloadService : Service() {
             val n = ins.read(head)
             ins.reset()
             val isHls = n == 7 && String(head, Charsets.US_ASCII) == "#EXTM3U"
+            trace("DL start ct=$ct hls=$isHls url=${j.url.take(120)}")
             if (isHls) hls(j, String(ins.readBytes(), Charsets.UTF_8), c.url.toString())
             else direct(j, c, ct, ins)
         } finally {
@@ -419,6 +444,7 @@ class DownloadService : Service() {
         val ext = pickExt(c, ct)
         val mime = mimeFor(ext)
         val total = c.contentLengthLong
+        trace("DIRECT ext=$ext mime=$mime total=$total")
         val name = fileName(j.name, ext)
         val uri = createRow(name, mime)
         curRow = uri
@@ -505,6 +531,7 @@ class DownloadService : Service() {
         val pl = parseMedia(text, base)
         if (pl.live) throw IOException("هذا بث مباشر وما ينحمل")
         if (pl.segs.isEmpty()) throw IOException("قائمة التشغيل فاضية")
+        trace("HLS segs=${pl.segs.size} init=${pl.initSeg != null} enc=${pl.segs.first().key != null} first=${pl.segs.first().url.take(120)}")
         if (audioSeparate) toast("هذا الرابط صوته ملف منفصل: التحميل راح يكون بدون صوت")
 
         val t0 = System.currentTimeMillis()
@@ -558,6 +585,7 @@ class DownloadService : Service() {
             }
         }
         val t1 = System.currentTimeMillis()
+        try { val h = ByteArray(16); java.io.FileInputStream(tmp).use { it.read(h) }; trace("HLS tmp size=${tmp.length()} head=" + h.joinToString("") { String.format("%02x", it) }) } catch (_: Throwable) {}
 
         // نحوّل الملف المدموج (TS أو fMP4) إلى mp4 عادي بدون إعادة ترميز، ونفحص الناتج قبل ما نعتمده.
         // لو التحويل أو الفحص فشل نحفظ الملف الأصلي كما هو بدل ما يطلع ملف تالف
@@ -566,6 +594,7 @@ class DownloadService : Service() {
         progress(j.name, 100, true, "جاري التحويل إلى mp4…", force = true)
         val ok = remuxToMp4(tmp, out)
         val t2 = System.currentTimeMillis()
+        trace("HLS remux ok=$ok why=$remuxWhy out=${out.length()}")
         if (!ok) {
             if (fmp4) {
                 toast("ما قدرت أحوّله، انحفظ بصيغته الأصلية ($remuxWhy)")
