@@ -722,6 +722,8 @@ class DownloadService : Service() {
             var aacLogged = false
             var audioFrames = 0L
             var audioEnd = 0L
+            val aIdx = HashMap<Int, Long>()
+            val aStart = HashMap<Int, Long>()
             val rateOf = HashMap<Int, Int>()
             for (i in audioTr) try { rateOf[i] = ex.getTrackFormat(i).getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) } catch (_: Throwable) {}
             while (true) {
@@ -754,9 +756,18 @@ class DownloadService : Service() {
                         trace("AAC first sample size=$n adts=$adts head=$hb")
                     }
                     if (adts) {
-                        // عينة الصوت من TS فيها عدة إطارات AAC ملصوقة (بترويسات ADTS): mp4 يحتاج كل إطار لحاله بدون ترويسة،
-                        // وإلا المشغّل يفشل بفك الصوت. نقسمها وندّي كل إطار وقته
-                        val fus = 1_000_000L * 1024L / (rateOf[tr] ?: 44100).toLong()
+                        // عينة الصوت من TS فيها إطار أو أكثر من AAC بترويسات ADTS: mp4 يحتاج كل إطار لحاله بدون ترويسة.
+                        // نقسمها، ونعطي كل إطار وقته بالعدّ (إطار = 1024 عينة) بدل الاعتماد على أوقات الاستخراج اللي تتخبط شوي،
+                        // لأن الـ muxer يرفض أي وقت أقل من اللي قبله
+                        val sr = (rateOf[tr] ?: 44100).toLong()
+                        var idx = aIdx[tr] ?: 0L
+                        var st = aStart[tr] ?: 0L
+                        val pes = if (raw < 0L) 0L else raw
+                        if (idx == 0L) st = pes
+                        else {
+                            val d = pes - (st + idx * 1024L * 1_000_000L / sr)
+                            if (d > 500_000L && d < 5_000_000L) st += d   // فجوة صمت حقيقية: نلحق وقت المصدر
+                        }
                         var pos = 0
                         var k = 0
                         while (pos + 7 <= n) {
@@ -765,20 +776,21 @@ class DownloadService : Service() {
                             val len = ((buf.get(pos + 3).toInt() and 3) shl 11) or ((buf.get(pos + 4).toInt() and 0xFF) shl 3) or ((buf.get(pos + 5).toInt() and 0xFF) ushr 5)
                             val hdr = if ((b1 and 1) == 1) 7 else 9
                             if (len <= hdr || pos + len > n) break
-                            var tf = t + k * fus
-                            val ll = last[tr] ?: -1L
-                            if (k > 0 && tf <= ll) tf = ll + 1L
-                            last[tr] = tf
+                            val tf = st + idx * 1024L * 1_000_000L / sr
                             info.set(pos + hdr, len - hdr, tf, 0)
                             m.writeSampleData(ti, buf, info)
                             samples++
-                            audioFrames++
+                            idx++
+                            k++
+                            last[tr] = tf
                             if (tf > maxT) maxT = tf
                             pos += len
-                            k++
                         }
                         if (k == 0) return fail("bad adts sample")
-                        gap[tr] = fus
+                        aIdx[tr] = idx
+                        aStart[tr] = st
+                        audioFrames += k
+                        if (pes > audioEnd) audioEnd = pes
                     } else {
                         info.set(0, n, t, if (key) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                         m.writeSampleData(ti, buf, info)
@@ -814,6 +826,7 @@ class DownloadService : Service() {
             } finally { chk.release() }
             return true
         } catch (e: Throwable) {
+            trace("REMUX exception", e)
             return fail(e.javaClass.simpleName + ": " + (e.message ?: ""))
         } finally {
             try { if (started) mux?.stop() } catch (_: Throwable) {}
