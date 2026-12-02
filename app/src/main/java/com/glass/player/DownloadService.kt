@@ -568,10 +568,10 @@ class DownloadService : Service() {
         val t2 = System.currentTimeMillis()
         if (!ok) {
             if (fmp4) {
-                toast("ما قدرت أحوّله، انحفظ بصيغته الأصلية")
+                toast("ما قدرت أحوّله، انحفظ بصيغته الأصلية ($remuxWhy)")
                 return saveTmp(tmp, fileName(j.name, "mp4"), "video/mp4")
             }
-            toast("ما قدرت أحوّله لـ mp4، انحفظ بصيغة ts")
+            toast("ما قدرت أحوّله لـ mp4، انحفظ بصيغة ts ($remuxWhy)")
             return saveTmp(tmp, fileName(j.name, "ts"), "video/mp2t")
         }
         j.item.note = "جاري الحفظ…"
@@ -610,6 +610,9 @@ class DownloadService : Service() {
 
     // تحويل TS / fMP4 إلى MP4 عادي بدون إعادة ترميز (MediaExtractor + MediaMuxer). يدعم H.264 / H.265 / AAC.
     // يرجّع true فقط لو الملف الناتج انفتح وفحصناه (فيه فيديو وله مدة منطقية)
+    @Volatile private var remuxWhy = ""
+    private fun fail(why: String): Boolean { remuxWhy = why; return false }
+
     private fun remuxToMp4(src: java.io.File, dst: java.io.File): Boolean {
         try { dst.delete() } catch (_: Throwable) {}
         val ex = android.media.MediaExtractor()
@@ -631,7 +634,7 @@ class DownloadService : Service() {
                 val isV = mt == "video/avc" || mt == "video/hevc"
                 val isA = mt == "audio/mp4a-latm"
                 // صوت أو فيديو بصيغة ما يدعمها mp4: ما نحوّل عشان ما نفقد الصوت أو الصورة بصمت
-                if ((mt.startsWith("audio/") && !isA) || (mt.startsWith("video/") && !isV)) return false
+                if ((mt.startsWith("audio/") && !isA) || (mt.startsWith("video/") && !isV)) return fail("track "+mt+" unsupported")
                 if (!isV && !isA) continue
                 var t0 = -1L
                 val probe = android.media.MediaExtractor()
@@ -640,12 +643,12 @@ class DownloadService : Service() {
                     probe.selectTrack(i)
                     t0 = probe.sampleTime
                 } finally { probe.release() }
-                if (t0 < 0L) { if (isV) return false else continue }
+                if (t0 < 0L) { if (isV) return fail("video has no samples") else continue }
                 keep.add(i)
                 firstT[i] = t0
                 if (isA) audioTr.add(i) else hasVideo = true
             }
-            if (!hasVideo) return false
+            if (!hasVideo) return fail("no video track found")
             val base = firstT.values.minOrNull() ?: 0L
 
             // 2) نجهّز الـ muxer
@@ -660,13 +663,13 @@ class DownloadService : Service() {
                     if (!f.containsKey("csd-0")) {
                         val rates = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000)
                         val idx = rates.indexOf(f.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE))
-                        if (idx < 0) return false
+                        if (idx < 0) return fail("bad aac sample rate")
                         val ch = f.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
                         val cfg = (2 shl 11) or (idx shl 7) or (ch shl 3)
                         f.setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(byteArrayOf((cfg shr 8).toByte(), (cfg and 0xFF).toByte())))
                     }
                 } else {
-                    if (!f.containsKey("csd-0")) return false
+                    if (!f.containsKey("csd-0")) return fail("video missing csd-0")
                     if (f.containsKey(android.media.MediaFormat.KEY_ROTATION)) {
                         try { m.setOrientationHint(f.getInteger(android.media.MediaFormat.KEY_ROTATION)) } catch (_: Throwable) {}
                     }
@@ -716,27 +719,27 @@ class DownloadService : Service() {
                 }
                 ex.advance()
             }
-            if (samples == 0) return false
+            if (samples == 0) return fail("no samples written")
             m.stop()
             started = false
 
             // 4) نفحص الملف الناتج: لازم ينفتح وفيه فيديو ومدته منطقية
-            if (dst.length() < 1024L) return false
+            if (dst.length() < 1024L) return fail("output too small")
             val r = android.media.MediaMetadataRetriever()
             try {
                 r.setDataSource(dst.path)
                 val dur = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                if (r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) != "yes") return false
-                if (dur <= 0L || dur < maxT / 2000L) return false
+                if (r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) != "yes") return fail("output has no video")
+                if (dur <= 0L || dur < maxT / 2000L) return fail("bad duration "+dur+"ms")
             } finally { r.release() }
             val chk = android.media.MediaExtractor()
             try {
                 chk.setDataSource(dst.path)
-                if (chk.trackCount < keep.size) return false
+                if (chk.trackCount < keep.size) return fail("output tracks "+chk.trackCount)
             } finally { chk.release() }
             return true
         } catch (e: Throwable) {
-            return false
+            return fail(e.javaClass.simpleName + ": " + (e.message ?: ""))
         } finally {
             try { if (started) mux?.stop() } catch (_: Throwable) {}
             try { mux?.release() } catch (_: Throwable) {}
