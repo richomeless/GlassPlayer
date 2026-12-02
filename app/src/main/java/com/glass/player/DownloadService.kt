@@ -719,6 +719,11 @@ class DownloadService : Service() {
             for (i in keep) { last[i] = -1L; gap[i] = if (i in audioTr) 23_000L else 33_000L; shift[i] = 0L }
             var maxT = 0L
             var samples = 0
+            var aacLogged = false
+            var audioFrames = 0L
+            var audioEnd = 0L
+            val rateOf = HashMap<Int, Int>()
+            for (i in audioTr) try { rateOf[i] = ex.getTrackFormat(i).getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) } catch (_: Throwable) {}
             while (true) {
                 buf.clear()
                 val n = ex.readSampleData(buf, 0)
@@ -741,14 +746,55 @@ class DownloadService : Service() {
                         last[tr] = t
                     }
                     val key = (ex.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC) != 0
-                    info.set(0, n, t, if (key) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
-                    m.writeSampleData(ti, buf, info)
-                    samples++
-                    if (t > maxT) maxT = t
+                    val adts = tr in audioTr && n >= 7 && (buf.get(0).toInt() and 0xFF) == 0xFF && (buf.get(1).toInt() and 0xF0) == 0xF0
+                    if (tr in audioTr && !aacLogged) {
+                        aacLogged = true
+                        val hb = StringBuilder()
+                        for (q in 0 until minOf(n, 12)) hb.append(String.format("%02x", buf.get(q)))
+                        trace("AAC first sample size=$n adts=$adts head=$hb")
+                    }
+                    if (adts) {
+                        // عينة الصوت من TS فيها عدة إطارات AAC ملصوقة (بترويسات ADTS): mp4 يحتاج كل إطار لحاله بدون ترويسة،
+                        // وإلا المشغّل يفشل بفك الصوت. نقسمها وندّي كل إطار وقته
+                        val fus = 1_000_000L * 1024L / (rateOf[tr] ?: 44100).toLong()
+                        var pos = 0
+                        var k = 0
+                        while (pos + 7 <= n) {
+                            val b1 = buf.get(pos + 1).toInt() and 0xFF
+                            if ((buf.get(pos).toInt() and 0xFF) != 0xFF || (b1 and 0xF0) != 0xF0) break
+                            val len = ((buf.get(pos + 3).toInt() and 3) shl 11) or ((buf.get(pos + 4).toInt() and 0xFF) shl 3) or ((buf.get(pos + 5).toInt() and 0xFF) ushr 5)
+                            val hdr = if ((b1 and 1) == 1) 7 else 9
+                            if (len <= hdr || pos + len > n) break
+                            var tf = t + k * fus
+                            val ll = last[tr] ?: -1L
+                            if (k > 0 && tf <= ll) tf = ll + 1L
+                            last[tr] = tf
+                            info.set(pos + hdr, len - hdr, tf, 0)
+                            m.writeSampleData(ti, buf, info)
+                            samples++
+                            audioFrames++
+                            if (tf > maxT) maxT = tf
+                            pos += len
+                            k++
+                        }
+                        if (k == 0) return fail("bad adts sample")
+                        gap[tr] = fus
+                    } else {
+                        info.set(0, n, t, if (key) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                        m.writeSampleData(ti, buf, info)
+                        samples++
+                        if (tr in audioTr) { audioFrames++; if (t > audioEnd) audioEnd = t }
+                        if (t > maxT) maxT = t
+                    }
                 }
                 ex.advance()
             }
             if (samples == 0) return fail("no samples written")
+            // لو الصوت بقي عينات مجمّعة وما قدرنا نقسمها (عدد العينات أقل بكثير من المتوقع) ما نعتمد الملف
+            if (audioEnd > 0L) {
+                val expect = audioEnd / (1_000_000L * 1024L / (rateOf.values.firstOrNull() ?: 44100).toLong())
+                if (audioFrames * 3L < expect) return fail("audio samples aggregated $audioFrames/$expect")
+            }
             m.stop()
             started = false
 
