@@ -60,6 +60,88 @@ private class KeyInfo(val uri: String, val iv: ByteArray?)
 private class Seg(val url: String, val range: String?, val seq: Long, val key: KeyInfo?)
 private class MediaPl(val segs: List<Seg>, val initSeg: Seg?, val live: Boolean)
 
+// تحويل متتابع: كل شريحة TS تنحوّل لـ mp4 أول ما تنزل (بدل ما نستنى التحميل كله). التوقيت: كل شريحة نحسبه نسبةً لأول إطار فيديو فيها
+// ونضيف لها مجموع مدد الشرائح اللي قبلها. أي فشل = failed، والخدمة ترجع للتحويل الكامل من ملف الـ ts.
+private class StreamMux(private val dst: java.io.File, private val cache: java.io.File) {
+    private var mux: android.media.MediaMuxer? = null
+    private var vIdx = -1
+    private var aIdx = -1
+    private var offset = 0L
+    private val buf = java.nio.ByteBuffer.allocate(6 shl 20)
+    private val info = android.media.MediaCodec.BufferInfo()
+    var failed = false
+        private set
+
+    fun add(data: ByteArray) {
+        if (failed) return
+        val f = java.io.File(cache, "seg_${System.nanoTime()}.ts")
+        val ex = android.media.MediaExtractor()
+        try {
+            f.writeBytes(data)
+            ex.setDataSource(f.path)
+            var vTrack = -1
+            var aTrack = -1
+            for (i in 0 until ex.trackCount) {
+                val mt = ex.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                if ((mt == "video/avc" || mt == "video/hevc") && vTrack < 0) vTrack = i
+                else if (mt == "audio/mp4a-latm" && aTrack < 0) aTrack = i
+            }
+            if (vTrack < 0) throw IOException("شريحة بدون فيديو")
+            if (mux == null) {
+                val nm = android.media.MediaMuxer(dst.path, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                mux = nm
+                vIdx = nm.addTrack(ex.getTrackFormat(vTrack))
+                if (aTrack >= 0) aIdx = nm.addTrack(ex.getTrackFormat(aTrack))
+                nm.start()
+            }
+            val m = mux!!
+            ex.selectTrack(vTrack)
+            val fv = ex.sampleTime
+            if (fv < 0) return
+            val useAudio = aTrack >= 0 && aIdx >= 0
+            if (useAudio) ex.selectTrack(aTrack)
+            var vCount = 0
+            var maxV = fv
+            while (true) {
+                val n = ex.readSampleData(buf, 0)
+                if (n < 0) break
+                val ti = ex.sampleTrackIndex
+                val t = ex.sampleTime
+                val pts = (offset + (t - fv)).coerceAtLeast(0L)
+                info.set(0, n, pts, ex.sampleFlags and android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                if (ti == vTrack) {
+                    m.writeSampleData(vIdx, buf, info)
+                    vCount++
+                    if (t > maxV) maxV = t
+                } else if (useAudio && ti == aTrack) {
+                    m.writeSampleData(aIdx, buf, info)
+                }
+                ex.advance()
+            }
+            val frameDur = if (vCount > 1) (maxV - fv) / (vCount - 1) else 33_000L
+            offset += (maxV - fv) + frameDur
+        } catch (e: Throwable) {
+            failed = true
+        } finally {
+            try { ex.release() } catch (_: Throwable) {}
+            f.delete()
+        }
+    }
+
+    // يقفل الملف. false = فشل (نرجع للتحويل الكامل)
+    fun finish(): Boolean {
+        val m = mux
+        mux = null
+        if (m == null) return false
+        return try {
+            if (failed) { m.release(); false } else { m.stop(); m.release(); true }
+        } catch (e: Throwable) {
+            try { m.release() } catch (_: Throwable) {}
+            false
+        }
+    }
+}
+
 // خدمة التحميل: تنزّل روابط الفيديو المباشرة (mp4 / mkv / webm ...) وقوائم HLS (m3u8) وتحفظها في Movies/GlassPlayer
 // (تظهر مباشرة في مكتبة التطبيق والمعرض). التحميل متسلسل: واحد واحد، مع إشعار تقدم وزر إلغاء.
 class DownloadService : Service() {
@@ -394,6 +476,9 @@ class DownloadService : Service() {
         val t0 = System.currentTimeMillis()
         val tmp = java.io.File(cacheDir, "dl_${t0}.part")
         curTmp = tmp
+        val out = java.io.File(cacheDir, "dl_${t0}.mp4")
+        curTmp2 = out
+        val sm = if (pl.initSeg == null) StreamMux(out, cacheDir) else null
 
         val keys = ConcurrentHashMap<String, ByteArray>()
         suspend fun load(s: Seg): ByteArray {
@@ -430,6 +515,7 @@ class DownloadService : Service() {
                 for (d in pending) {
                     val p = d.await()
                     o.write(p)
+                    sm?.add(p)
                     bytes += p.size
                     sem.release()
                     done++
@@ -442,9 +528,11 @@ class DownloadService : Service() {
         // شرائح fMP4 تطلع ملف mp4 جاهز. شرائح TS نحوّلها لـ mp4 حقيقي بدون إعادة ترميز، وإذا فشل نحفظها ts
         if (pl.initSeg != null) return saveTmp(tmp, fileName(j.name, "mp4"), "video/mp4")
         progress(j.name, 100, true, "جاري التحويل إلى mp4…", force = true)
-        val out = java.io.File(cacheDir, "dl_${t0}.mp4")
-        curTmp2 = out
-        val ok = remuxToMp4(tmp, out)
+        var ok = sm?.finish() ?: false
+        if (!ok) {
+            out.delete()
+            ok = remuxToMp4(tmp, out)
+        }
         val t2 = System.currentTimeMillis()
         if (!ok) {
             toast("ما قدرت أحوّله لـ mp4، انحفظ بصيغة ts")
