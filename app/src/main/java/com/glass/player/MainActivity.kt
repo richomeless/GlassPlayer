@@ -2007,6 +2007,10 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     fun start(c: Channel, from: Rect? = null) {
         trace("start(${c.name}) closing=$closing")
         if (closing) return
+        // فيديو جاي من المتصفح الداخلي: نمرر هيدراته للمشغّل، ولما نقفله نرجع للمتصفح
+        WebHeaders.active = BrowserBridge.pending
+        BrowserBridge.back = BrowserBridge.pending
+        BrowserBridge.pending = false
         error = null; qSel = null; vh = 0; ui = true; zoom = 1f; panX = 0f; panY = 0f; speed = 1f
         arForced = false
         store.bumpCount(c.url)
@@ -2103,6 +2107,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
             saveResume(); player?.stop(); cur = null; error = null
             zoom = 1f; panX = 0f; panY = 0f
             closing = false
+            if (BrowserBridge.back) { BrowserBridge.back = false; act.moveTaskToBack(true) }
         }
     }
 
@@ -2144,7 +2149,10 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     }
     // فيديو جاي من تطبيق ثاني أو من منتقي الملفات: ننتظر لين المشغّل يتصل ثم نشغّله
     LaunchedEffect(extUri, player) {
-        if (extUri != null && player != null) { start(Channel(displayName(ctx, extUri), extUri.toString())); onExtUri() }
+        if (extUri != null && player != null) {
+            val bt = BrowserBridge.title; BrowserBridge.title = null
+            start(Channel(bt ?: displayName(ctx, extUri), extUri.toString())); onExtUri()
+        }
     }
     LaunchedEffect(pendingOpen, player) {
         val u = pendingOpen
@@ -2687,6 +2695,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                         saveResume(); player?.stop(); cur = null; error = null
                                         zoom = 1f; panX = 0f; panY = 0f
                                         flying = false; closing = false
+                                        if (BrowserBridge.back) { BrowserBridge.back = false; act.moveTaskToBack(true) }
                                     } else {
                                         dismissA.animateTo(0f, spring(dampingRatio = 0.7f, stiffness = 300f))
                                     }
@@ -3061,6 +3070,15 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                 placeholder = { Text("رابط فيديو مباشر") })
         },
         confirmButton = { TextButton(onClick = { addUrl() }) { Text("تشغيل") } },
-        dismissButton = { TextButton(onClick = { showAdd = false }) { Text("إلغاء") } }
+        dismissButton = {
+            Row {
+                TextButton(onClick = {
+                    val u = url.trim()
+                    showAdd = false
+                    ctx.startActivity(android.content.Intent(ctx, BrowserActivity::class.java).apply { if (u.isNotEmpty()) putExtra("url", u) })
+                }) { Text("المتصفح") }
+                TextButton(onClick = { showAdd = false }) { Text("إلغاء") }
+            }
+        }
     )
 }

@@ -51,6 +51,22 @@
             </intent-filter>
         </activity>
 
+        <!-- المتصفح الداخلي: يظهر بقائمة المشاركة (كروم وغيره) ويلقط الفيديوهات من الصفحة -->
+        <activity
+            android:name=".BrowserActivity"
+            android:exported="true"
+            android:label="Glass Player"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.glass.player.browser"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density|layoutDirection|navigation|colorMode|fontScale|locale"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <!-- تحميل الفيديوهات (روابط مباشرة + m3u8) -->
         <service
             android:name=".DownloadService"

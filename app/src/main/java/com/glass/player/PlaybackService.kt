@@ -12,6 +12,7 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -56,7 +57,13 @@ class PlaybackService : MediaSessionService() {
         val renderers = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
-        val player = ExoPlayer.Builder(this, renderers, DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)))
+        // فيديو جاي من المتصفح الداخلي: نضيف Referer/Origin/الكوكيز لكل طلب (مقاطع m3u8 تشتغل زي المتصفح)
+        val upstream = DefaultDataSource.Factory(this, http)
+        val withHeaders = ResolvingDataSource.Factory(upstream, ResolvingDataSource.Resolver { spec ->
+            val h = WebHeaders.forUrl(spec.uri.toString())
+            if (h == null) spec else spec.withAdditionalHeaders(h)
+        })
+        val player = ExoPlayer.Builder(this, renderers, DefaultMediaSourceFactory(withHeaders))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
                 false   // نتولى الفوكس بأنفسنا: لو النظام/الشيزوكو منع الفوكس (Mixed Audio) الفيديو يشتغل عادي بدل ما يتوقف

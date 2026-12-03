@@ -400,6 +400,7 @@ class DownloadService : Service() {
             c.setRequestProperty("User-Agent", DL_UA)
             c.setRequestProperty("Accept", "*/*")
             c.setRequestProperty("Accept-Encoding", "identity")
+            WebHeaders.forUrl(u)?.forEach { (k, v) -> c.setRequestProperty(k, v) }
             if (range != null) c.setRequestProperty("Range", range)
             val code = c.responseCode
             if (code in 300..399 && hops < 8) {
