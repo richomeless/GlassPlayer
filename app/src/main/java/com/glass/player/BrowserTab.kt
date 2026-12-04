@@ -1,6 +1,12 @@
 package com.glass.player
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,6 +83,7 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
     val focus = LocalFocusManager.current
     var hist by remember { mutableStateOf(BrowserHistory.load(ctx)) }
     var text by remember { mutableStateOf("") }
+    var showTabs by remember { mutableStateOf(false) }
     LaunchedEffect(br.home) { if (br.home) hist = BrowserHistory.load(ctx) }
     // لو طلعنا من التبويب نوقف أي صوت يشتغل بالصفحة
     DisposableEffect(Unit) { onDispose { br.pauseWeb() } }
@@ -99,6 +106,7 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
                         keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); br.open(br.urlText) })
                     )
+                    TabsBtn(br.tabs.size) { focus.clearFocus(); showTabs = true }
                     Box(Modifier.size(44.dp).clickable { br.reload() }, contentAlignment = Alignment.Center) {
                         Icon(IRefresh, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
                     }
@@ -112,14 +120,16 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
                         modifier = Modifier.fillMaxSize()
                     )
                 }
-                AndroidView(
-                    factory = {
-                        val w = br.web
-                        (w.parent as? android.view.ViewGroup)?.removeView(w)
-                        w
-                    },
-                    modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding()
-                )
+                androidx.compose.runtime.key(br.tab.id) {
+                    AndroidView(
+                        factory = {
+                            val w = br.web
+                            (w.parent as? android.view.ViewGroup)?.removeView(w)
+                            w
+                        },
+                        modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding()
+                    )
+                }
             }
             // زر الفيديوهات العائم
             Box(
@@ -131,10 +141,12 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
                     color = pal.text, fontWeight = FontWeight.Bold, fontSize = 15.sp
                 )
             }
+            if (showTabs) TabsOverlay(hh, br) { showTabs = false }
         }
         return
     }
     fun open(u: String) = br.open(u)
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = hh + 8.dp, bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -153,6 +165,7 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
                 Box(Modifier.size(48.dp).clickable { focus.clearFocus(); open(text) }, contentAlignment = Alignment.Center) {
                     Icon(IGo, contentDescription = null, tint = pal.text, modifier = Modifier.size(22.dp))
                 }
+                TabsBtn(br.tabs.size) { focus.clearFocus(); showTabs = true }
             }
         }
         item {
@@ -170,6 +183,67 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
                 ) {
                     Text(h.first, color = pal.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(h.second, color = pal.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+    if (showTabs) TabsOverlay(hh, br) { showTabs = false }
+    }
+}
+
+// زر التبويبات: مربع صغير فيه عدد التبويبات المفتوحة
+@Composable
+private fun TabsBtn(n: Int, onClick: () -> Unit) {
+    val pal = LocalPal.current
+    Box(Modifier.size(44.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(22.dp).border(1.8.dp, pal.text, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
+            Text(n.toString(), color = pal.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+// قائمة التبويبات المفتوحة: اختيار تبويب، إغلاقه، أو فتح تبويب جديد
+@Composable
+private fun TabsOverlay(hh: Dp, br: BrowserController, onClose: () -> Unit) {
+    val pal = LocalPal.current
+    BackHandler(onBack = onClose)
+    Box(
+        Modifier.fillMaxSize().background(pal.bg1.copy(alpha = 0.97f))
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
+    ) {
+        LazyColumn(
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = hh + 8.dp, bottom = 48.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("التبويبات · ${br.tabs.size}", color = pal.text, fontWeight = FontWeight.Bold, fontSize = 18.sp,
+                        modifier = Modifier.weight(1f).padding(start = 4.dp))
+                    Box(Modifier.liveGlass(20.dp) { br.newTab(); onClose() }.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Text("＋  تبويب جديد", color = pal.text, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            itemsIndexed(br.tabs, key = { _, t -> t.id }) { i, t ->
+                val sel = i == br.curIdx
+                val shape = RoundedCornerShape(18.dp)
+                Row(
+                    Modifier.fillMaxWidth()
+                        .liveGlass(18.dp) { br.switchTo(i); onClose() }
+                        .then(if (sel) Modifier.border(1.5.dp, pal.dot, shape) else Modifier)
+                        .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (t.home) "صفحة جديدة" else t.title.ifBlank { t.urlText },
+                            color = pal.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (t.home) "ابحث أو ادخل رابط" else t.urlText,
+                            color = pal.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Box(Modifier.size(44.dp).clickable { br.closeTab(i) }, contentAlignment = Alignment.Center) {
+                        Icon(IClose, contentDescription = null, tint = pal.textDim, modifier = Modifier.size(20.dp))
+                    }
                 }
             }
         }

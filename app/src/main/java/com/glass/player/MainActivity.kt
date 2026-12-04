@@ -2197,7 +2197,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         if (openUrlReq != null) {
             BrowserBridge.openUrl.value = null
             tab = 0
-            br.open(openUrlReq)
+            br.openSmart(openUrlReq)
         }
     }
     BackHandler(br.fullscreen) { br.exitFullscreen() }
@@ -2338,7 +2338,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                             return@HorizontalPager
                         }
                         if (listName == DL_KEY) {
-                            DownloadsPage(hh) { ch -> start(ch, null) }
+                            DownloadsPage(hh, onPlay = { ch -> start(ch, null) }, onOpenPage = { u -> tab = 0; br.openSmart(u) })
                             return@HorizontalPager
                         }
                         val pageSrc = if (isFavPage) favs else listChannels[listName]
@@ -2539,10 +2539,27 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                             var vBase = 0f; var bBase = 0f
                             var seekBase = 0L; var seekSpan = 0L; var seekTarget = -1L
                             var hIdx = Int.MIN_VALUE
+                            var boosting = false    // ضغطة طويلة: سرعة x2 طول ما الإصبع على الشاشة
+                            var lpDone = false
                             while (true) {
-                                val ev = awaitPointerEvent()
+                                val ev = if (!boosting && !lpDone && !moved && mode == 0 && !closing) {
+                                    val left = viewConfiguration.longPressTimeoutMillis - (android.os.SystemClock.uptimeMillis() - down.uptimeMillis)
+                                    val e = withTimeoutOrNull(left.coerceAtLeast(1L)) { awaitPointerEvent() }
+                                    if (e == null) {
+                                        lpDone = true
+                                        val pl = player
+                                        if (pl != null) {
+                                            boosting = true
+                                            pl.setPlaybackSpeed(2f)
+                                            hudHold = true; hud = 3; hudText = "⏩  x2"
+                                            buzz(hapticView, false)
+                                        }
+                                        continue
+                                    }
+                                    e
+                                } else awaitPointerEvent()
                                 // إصبعين: قرص للتقريب والتبعيد (والفيديو يتحرك مع حركة منتصف الإصبعين)
-                                if (mode == 0 && !closing && ev.changes.count { it.pressed } >= 2) {
+                                if (mode == 0 && !closing && !boosting && ev.changes.count { it.pressed } >= 2) {
                                     flingJob[0]?.cancel()
                                     val sw = size.width.toFloat(); val sh = size.height.toFloat()
                                     var evP = ev
@@ -2573,6 +2590,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                 val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                                 vt.addPointerInputChange(ch)
                                 if (!ch.pressed) { released = true; break }
+                                if (boosting) { ch.consume(); continue }
                                 val tot = ch.position - down.position
                                 // اتجاهات الصورة: بعد التدوير مع عقارب الساعة، فوق الصورة = يمين الجهاز
                                 val rot = full && size.height > size.width
@@ -2590,7 +2608,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                         if (!vert) {
                                             val pl = player
                                             if (pl != null && pl.duration > 0L) {
-                                                mode = 6; seekBase = pl.currentPosition; seekSpan = minOf(if (full) 100_000L else 55_000L, pl.duration); seekTarget = seekBase   // مدى السحبة على عرض الشاشة كاملة: 55 ثانية بالطولي و100 بالفل سكرين
+                                                mode = 6; seekBase = pl.currentPosition; seekSpan = minOf(if (full) 300_000L else 160_000L, pl.duration); seekTarget = seekBase   // مدى السحبة على عرض الشاشة كاملة: 160 ثانية بالطولي و300 بالفل سكرين (كانت 55 و100)
                                             }
                                         } else if (edgeZ > 0) {
                                             mode = 4; vBase = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat() /
@@ -2648,7 +2666,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                             val t = tRaw.coerceIn(0L, if (dur > 0L) dur else seekBase)
                                             seekTarget = t
                                             // الهز يُحسب من حركة الإصبع الفعلية (بدون قص عند بداية/نهاية الفيديو): يستمر طالما السحب مستمر
-                                            val si = Math.floorDiv(tRaw - seekBase, 2_500L).toInt()   // هزة كل 2.5 ثانية تقديم أو ترجيع
+                                            val si = Math.floorDiv(tRaw - seekBase, 6_000L).toInt()   // هزة كل 6 ثواني تقديم أو ترجيع (نفس كثافة الهزات السابقة مع المدى الأكبر)
                                             if (si != hIdx) { if (hIdx != Int.MIN_VALUE) seekTick(hapticView); hIdx = si }
                                             hud = 3; hudText = (if (t >= seekBase) "+" else "-") + fmtDur(kotlin.math.abs(t - seekBase)) + "   ·   " + fmtDur(t)
                                         }
@@ -2690,6 +2708,12 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                     if (idx != brIdx) { brIdx = idx; buzz(hapticView, false) }
                                 }
                                 lastPos = ch.position
+                            }
+                            if (boosting) {
+                                // رفع الإصبع: نرجع للسرعة المختارة، وما نحسبها نقرة (عشان ما تظهر/تختفي الأزرار)
+                                player?.setPlaybackSpeed(speed)
+                                hudHold = false; hudTick++
+                                return@awaitEachGesture
                             }
                             if (mode >= 4) {
                                 // الإفلات: التقديم/التأخير يتنفذ هنا، والمؤشر يختفي بعد لحظة
@@ -3024,7 +3048,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                                     if (c.url.startsWith("http", ignoreCase = true))
                                                         MenuIcon(IDownload, "تحميل الفيديو", on = false, onHint = { hint = it }, action = true) {
                                                             buzz(hapticView, false); menu = false
-                                                            DownloadService.enqueue(ctx, c.name, c.url)
+                                                            DownloadService.enqueue(ctx, c.name, c.url, if (WebHeaders.active) WebHeaders.pageSrc else "")
                                                         }
                                                 } else {
                                                     MenuIcon(ISpeed, "السرعة", on = false, onHint = { hint = it }) { buzz(hapticView, false); menuPage = 0 }

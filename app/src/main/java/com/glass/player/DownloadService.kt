@@ -58,7 +58,8 @@ private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", 
 private val NAME_EXTS = VIDEO_EXTS + setOf("m3u8", "m3u", "mpd", "php", "html", "htm")
 
 // ───────────── حالة التنزيلات المشتركة بين الخدمة والواجهة ─────────────
-class DlItem(val id: Long, val name: String, val url: String) {
+class DlItem(val id: Long, var name: String, val url: String) {
+    var page = ""                                                   // صفحة الويب اللي انحمّل منها الفيديو (للفتح من قائمة ⋮)
     var state by androidx.compose.runtime.mutableIntStateOf(0)      // 0 بالانتظار، 1 جاري، 2 تم، 3 فشل، 4 ملغي، 5 متوقف مؤقتاً
     var pct by androidx.compose.runtime.mutableIntStateOf(0)        // -1 = غير معروف
     var bytes by androidx.compose.runtime.mutableLongStateOf(0L)
@@ -94,6 +95,7 @@ object Downloads {
                 it.doneAt = f[3].toLongOrNull() ?: 0L; it.state = 2; it.pct = 100
                 it.fileName = f[4]
                 it.durMs = f.getOrNull(5)?.toLongOrNull() ?: 0L
+                it.page = f.getOrNull(6) ?: ""
                 items.add(it)
             }
         }
@@ -103,16 +105,31 @@ object Downloads {
     fun maxParallel(ctx: Context): Int = prefs(ctx).getInt("dl_max", 3).coerceIn(1, 10)
     fun setMaxParallel(ctx: Context, n: Int) { prefs(ctx).edit().putInt("dl_max", n.coerceIn(1, 10)).apply() }
 
-    fun add(name: String, url: String): DlItem {
+    fun add(name: String, url: String, page: String = ""): DlItem {
         val it = DlItem(nextId++, name, url)
+        it.page = page
         items.add(0, it)
         return it
+    }
+
+    // إعادة تسمية الملف بالمعرض (الامتداد يبقى كما هو). يرجّع نص الخطأ، أو null لو نجحت
+    fun rename(ctx: Context, it: DlItem, newBase: String): String? {
+        val clean = newBase.replace(Regex("[\\\\/:*?\"<>|\\t\\r\\n]+"), " ").trim().trimEnd('.').trim()
+        if (clean.isEmpty()) return "الاسم فاضي"
+        val ext = if (it.fileName.contains('.')) it.fileName.substringAfterLast('.') else ""
+        val newName = if (ext.isNotEmpty()) "$clean.$ext" else clean
+        if (newName == it.fileName) return null
+        return try {
+            val cv = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, newName) }
+            val n = ctx.contentResolver.update(Uri.parse(it.uri), cv, null, null)
+            if (n > 0) { it.fileName = newName; it.name = clean; save(ctx); null } else "ما قدرت أغيّر الاسم"
+        } catch (_: Throwable) { "ما قدرت أغيّر الاسم" }
     }
 
     private fun save(ctx: Context) {
         val done = items.filter { it.state == 2 && it.uri.isNotEmpty() }.take(200)
         prefs(ctx).edit().putString("dl_hist", done.joinToString("\n") {
-            "${it.name.replace("\t", " ").replace("\n", " ")}\t${it.uri}\t${it.bytes}\t${it.doneAt}\t${it.fileName.replace("\t", " ").replace("\n", " ")}\t${it.durMs}"
+            "${it.name.replace("\t", " ").replace("\n", " ")}\t${it.uri}\t${it.bytes}\t${it.doneAt}\t${it.fileName.replace("\t", " ").replace("\n", " ")}\t${it.durMs}\t${it.page.replace("\t", " ").replace("\n", " ")}"
         }).apply()
     }
 
@@ -206,8 +223,8 @@ class DownloadService : Service() {
             ctx.startService(Intent(ctx, DownloadService::class.java).setAction(ACT_CANCEL).putExtra("id", id))
         }
 
-        fun enqueue(ctx: Context, name: String, url: String) {
-            val i = Intent(ctx, DownloadService::class.java).putExtra("name", name).putExtra("url", url)
+        fun enqueue(ctx: Context, name: String, url: String, page: String = "") {
+            val i = Intent(ctx, DownloadService::class.java).putExtra("name", name).putExtra("url", url).putExtra("page", page)
             ctx.startForegroundService(i)
         }
     }
@@ -239,11 +256,12 @@ class DownloadService : Service() {
         }
         val url = intent?.getStringExtra("url") ?: ""
         val name = intent?.getStringExtra("name") ?: "video"
+        val page = intent?.getStringExtra("page") ?: ""
         if (url.isBlank()) { finishIfIdle(); return START_NOT_STICKY }
         if (active.values.any { it.url == url }) {
             toast("هذا الفيديو قيد التحميل أصلاً")
         } else {
-            val j = DlJob(name, url, Downloads.add(name, url))
+            val j = DlJob(name, url, Downloads.add(name, url, page))
             active[j.item.id] = j
             jobs[j.item.id] = scope.launch {
                 try { runOne(j) } finally {

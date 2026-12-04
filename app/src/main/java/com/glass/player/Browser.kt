@@ -38,6 +38,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.webkit.WebSettingsCompat
@@ -53,6 +54,7 @@ object WebHeaders {
     @Volatile var UA = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36"
     @Volatile var active = false
     @Volatile var referer = ""
+    @Volatile var pageSrc = ""      // صفحة الويب اللي جاء منها الفيديو الحالي (للتنزيلات)
 
     private fun originOf(page: String): String = try {
         val u = Uri.parse(page)
@@ -137,27 +139,53 @@ setInterval(scan,1200);
 })();
 """
 
-// المتصفح الداخلي: يعيش داخل تبويب "المتصفح" في التطبيق (مو شاشة منفصلة) ويلقط الفيديوهات من الصفحة
-class BrowserController(private val act: Activity) {
-    private val handler = Handler(Looper.getMainLooper())
-    private val pool = Executors.newFixedThreadPool(6)
-    private val hits = LinkedHashMap<String, VideoHit>()
-    @Volatile private var pageUrl = ""
-    private var sheet: Dialog? = null
-    private var sheetList: LinearLayout? = null
-    private var sheetTitle: TextView? = null
-    private var resumed = true
-    private var clearPending = false
-    private var hookFallback = false
-    private var customView: View? = null
-    private var customCb: WebChromeClient.CustomViewCallback? = null
-
-    // حالات تقرأها الواجهة (كومبوز)
+// تبويب واحد بالمتصفح: صفحته (WebView) ولقطاته وحالته الخاصة
+class BTab(val id: Int) {
+    var web: WebView? = null
+    val hits = LinkedHashMap<String, VideoHit>()
+    @Volatile var pageUrl = ""
+    @Volatile var clearPending = false
     var home by mutableStateOf(true)
     var count by mutableIntStateOf(0)
     var progress by mutableIntStateOf(0)
     var canBack by mutableStateOf(false)
     var urlText by mutableStateOf("")
+    var title by mutableStateOf("")
+}
+
+// المتصفح الداخلي: يعيش داخل تبويب "المتصفح" في التطبيق (مو شاشة منفصلة) ويلقط الفيديوهات من الصفحة
+class BrowserController(private val act: Activity) {
+    private val handler = Handler(Looper.getMainLooper())
+    private val pool = Executors.newFixedThreadPool(6)
+    private var sheet: Dialog? = null
+    private var sheetList: LinearLayout? = null
+    private var sheetTitle: TextView? = null
+    private var resumed = true
+    private var hookFallback = false
+    private var customView: View? = null
+    private var customCb: WebChromeClient.CustomViewCallback? = null
+
+    // حالات تقرأها الواجهة (كومبوز)
+    val tabs = mutableStateListOf<BTab>()
+    var curIdx by mutableIntStateOf(0)
+    private var nextTabId = 1
+    init { tabs.add(BTab(nextTabId++)) }
+    val tab: BTab get() = tabs[curIdx.coerceIn(0, tabs.size - 1)]
+    var home: Boolean
+        get() = tab.home
+        set(v) { tab.home = v }
+    var count: Int
+        get() = tab.count
+        set(v) { tab.count = v }
+    var progress: Int
+        get() = tab.progress
+        set(v) { tab.progress = v }
+    var canBack: Boolean
+        get() = tab.canBack
+        set(v) { tab.canBack = v }
+    var urlText: String
+        get() = tab.urlText
+        set(v) { tab.urlText = v }
     var fullscreen by mutableStateOf(false)
     @Volatile var editing = false
 
@@ -177,11 +205,11 @@ class BrowserController(private val act: Activity) {
         if (stroke != 0) setStroke(dp(1), stroke)
     }
 
-    private val webLazy = lazy { createWeb() }
-    val web: WebView get() = webLazy.value
+    private fun webOf(t: BTab): WebView = t.web ?: createWeb(t).also { t.web = it }
+    val web: WebView get() = webOf(tab)
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWeb(): WebView {
+    private fun createWeb(t: BTab): WebView {
         val w = WebView(act)
         w.setBackgroundColor(Color.BLACK)
         val s = w.settings
@@ -205,7 +233,7 @@ class BrowserController(private val act: Activity) {
         } catch (_: Throwable) {}
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
-        w.addJavascriptInterface(Js(), "GP")
+        w.addJavascriptInterface(Js(t), "GP")
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
                 WebViewCompat.addDocumentStartJavaScript(w, HOOK_JS, setOf("*"))
@@ -219,39 +247,41 @@ class BrowserController(private val act: Activity) {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                pageUrl = url ?: ""
-                synchronized(hits) { hits.clear() }
-                if (!editing && pageUrl != "about:blank") urlText = pageUrl
-                count = 0
+                t.pageUrl = url ?: ""
+                synchronized(t.hits) { t.hits.clear() }
+                if ((!editing || t !== tab) && t.pageUrl != "about:blank") t.urlText = t.pageUrl
+                t.count = 0
                 if (hookFallback) view.evaluateJavascript(HOOK_JS, null)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (url == "about:blank") {
-                    if (clearPending) { clearPending = false; view.clearHistory(); updateBack() }
+                    if (t.clearPending) { t.clearPending = false; view.clearHistory(); updateBack(t) }
                     return
                 }
-                if (!editing) urlText = url ?: ""
+                if (!editing || t !== tab) t.urlText = url ?: ""
+                t.title = view.title ?: ""
                 BrowserHistory.add(act.applicationContext, view.title, url)
-                scan()
-                updateBack()
+                scan(t)
+                updateBack(t)
             }
 
-            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { updateBack() }
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { updateBack(t) }
 
             // كل طلب تسويه الصفحة (فيديو، m3u8، ...) يمر من هنا، حتى طلبات الإطارات
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val u = request.url.toString()
-                if (classify(u) != null) addHit(u, -1L, false, "", request.requestHeaders?.get("Referer") ?: "")
+                if (classify(u) != null) addHit(t, u, -1L, false, "", request.requestHeaders?.get("Referer") ?: "")
                 return null
             }
 
             override fun onLoadResource(view: WebView, url: String?) {
-                if (url != null && classify(url) != null) addHit(url, -1L, false)
+                if (url != null && classify(url) != null) addHit(t, url, -1L, false)
             }
         }
         w.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView, p: Int) { progress = p }
+            override fun onProgressChanged(view: WebView, p: Int) { t.progress = p }
+            override fun onReceivedTitle(view: WebView, title: String?) { t.title = title ?: "" }
             // نمنع النوافذ المنبثقة (الإعلانات)
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean = false
 
@@ -285,11 +315,11 @@ class BrowserController(private val act: Activity) {
         fullscreen = false
     }
 
-    private fun updateBack() {
+    private fun updateBack(t: BTab) {
         try {
-            val l = web.copyBackForwardList()
-            canBack = l.currentIndex > 0 && l.getItemAtIndex(l.currentIndex - 1)?.url != "about:blank"
-        } catch (_: Throwable) { canBack = false }
+            val l = t.web!!.copyBackForwardList()
+            t.canBack = l.currentIndex > 0 && l.getItemAtIndex(l.currentIndex - 1)?.url != "about:blank"
+        } catch (_: Throwable) { t.canBack = false }
     }
 
     // ---------- تنقل ----------
@@ -302,34 +332,86 @@ class BrowserController(private val act: Activity) {
             !t.contains(' ') && t.contains('.') -> "https://$t"
             else -> "https://www.google.com/search?q=" + Uri.encode(t)
         }
-        home = false
-        urlText = u
-        web.loadUrl(u)
+        val tb = tab
+        tb.home = false
+        tb.urlText = u
+        webOf(tb).loadUrl(u)
         startScan()
     }
 
-    fun reload() { if (webLazy.isInitialized()) web.reload() }
+    // يفتح الرابط بتبويب جديد لو التبويب الحالي مستخدم، وإلا بنفس التبويب الفاضي
+    fun openSmart(input: String) {
+        if (!tab.home) newTab()
+        open(input)
+    }
 
-    fun goBack() { if (canBack) web.goBack() else goHome() }
+    fun reload() { tab.web?.reload() }
+
+    fun goBack() {
+        if (canBack) web.goBack()
+        else if (tabs.size > 1) closeTab(curIdx)
+        else goHome()
+    }
 
     fun goHome() {
         pauseWeb()
-        home = true
-        count = 0
-        synchronized(hits) { hits.clear() }
+        val t = tab
+        t.home = true
+        t.count = 0
+        synchronized(t.hits) { t.hits.clear() }
         sheet?.dismiss()
-        if (webLazy.isInitialized()) { clearPending = true; web.loadUrl("about:blank") }
-        canBack = false
-        urlText = ""
+        t.web?.let { t.clearPending = true; it.loadUrl("about:blank") }
+        t.canBack = false
+        t.urlText = ""
+        t.title = ""
+        t.pageUrl = ""
+    }
+
+    // ---------- التبويبات ----------
+
+    fun newTab() {
+        pauseWeb()
+        sheet?.dismiss()
+        editing = false
+        tabs.add(BTab(nextTabId++))
+        curIdx = tabs.size - 1
+    }
+
+    fun switchTo(i: Int) {
+        if (i !in tabs.indices || i == curIdx) return
+        pauseWeb()
+        sheet?.dismiss()
+        editing = false
+        curIdx = i
+        tab.web?.onResume()
+        startScan()
+    }
+
+    fun closeTab(i: Int) {
+        if (i !in tabs.indices) return
+        if (tabs.size == 1) { goHome(); return }
+        val t = tabs[i]
+        val wasCur = i == curIdx
+        if (wasCur) sheet?.dismiss()
+        t.web?.let { w ->
+            (w.parent as? ViewGroup)?.removeView(w)
+            try { w.destroy() } catch (_: Throwable) {}
+        }
+        t.web = null
+        tabs.removeAt(i)
+        if (wasCur) curIdx = i.coerceAtMost(tabs.size - 1)
+        else if (i < curIdx) curIdx -= 1
+        editing = false
+        startScan()
     }
 
     // ---------- اللقط ----------
 
-    private inner class Js {
+    private inner class Js(private val t: BTab) {
         @JavascriptInterface
         fun hit(url: String?, ct: String?, ref: String?, dur: Double) {
             if (url.isNullOrEmpty()) return
-            addHit(url, if (dur > 0) (dur * 1000).toLong() else -1L, true, ct ?: "", ref ?: "")
+            addHit(t, url, if (dur > 0) (dur * 1000).toLong() else -1L, true, ct ?: "", ref ?: "")
         }
     }
 
@@ -356,7 +438,7 @@ class BrowserController(private val act: Activity) {
         return adWords.any { low.contains(it) }
     }
 
-    private fun addHit(url: String, durMs: Long, fromDom: Boolean, ct: String = "", ref: String = "") {
+    private fun addHit(t: BTab, url: String, durMs: Long, fromDom: Boolean, ct: String = "", ref: String = "") {
         val low = ct.lowercase()
         val byExt = classify(url)
         val kind = byExt ?: when {
@@ -367,16 +449,16 @@ class BrowserController(private val act: Activity) {
             else -> return
         }
         var created = false
-        val hit = synchronized(hits) {
-            val e = hits[url]
+        val hit = synchronized(t.hits) {
+            val e = t.hits[url]
             if (e != null) e
-            else if (hits.size >= 80) return
+            else if (t.hits.size >= 80) return
             else {
                 created = true
                 VideoHit(url, kind).also {
-                    it.ref = ref.ifBlank { pageUrl }
+                    it.ref = ref.ifBlank { t.pageUrl }
                     it.strict = byExt == null && low.startsWith("video/")
-                    hits[url] = it
+                    t.hits[url] = it
                 }
             }
         }
@@ -395,7 +477,7 @@ class BrowserController(private val act: Activity) {
 
     private val scanLoop = object : Runnable {
         override fun run() {
-            if (!resumed || home || !webLazy.isInitialized()) return
+            if (!resumed || tab.home || tab.web == null) return
             scan()
             handler.postDelayed(this, 1200)
         }
@@ -407,9 +489,10 @@ class BrowserController(private val act: Activity) {
     }
 
     // نقرأ عناصر <video> بالصفحة (المدة تفيد نكشف الإعلانات)
-    private fun scan() {
-        if (!webLazy.isInitialized() || home) return
-        web.evaluateJavascript(scanJs) { res ->
+    private fun scan(t: BTab = tab) {
+        val w = t.web ?: return
+        if (t.home) return
+        w.evaluateJavascript(scanJs) { res ->
             try {
                 val s = org.json.JSONTokener(res).nextValue() as? String
                 if (s != null) {
@@ -417,16 +500,16 @@ class BrowserController(private val act: Activity) {
                     for (i in 0 until arr.length()) {
                         val e = arr.getJSONArray(i)
                         val d = e.getDouble(1)
-                        addHit(e.getString(0), if (d > 0) (d * 1000).toLong() else -1L, true)
+                        addHit(t, e.getString(0), if (d > 0) (d * 1000).toLong() else -1L, true)
                     }
                 }
             } catch (_: Throwable) {}
         }
     }
 
-    fun pauseWeb() {
-        if (!webLazy.isInitialized()) return
-        web.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(v){try{v.pause()}catch(e){}})", null)
+    fun pauseWeb(t: BTab = tab) {
+        val w = t.web ?: return
+        w.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(v){try{v.pause()}catch(e){}})", null)
     }
 
     // ---------- فحص الرابط (حجم، مدة، صورة مصغّرة) ----------
@@ -547,8 +630,8 @@ class BrowserController(private val act: Activity) {
 
     private fun hostOf(u: String) = try { Uri.parse(u).host ?: "" } catch (_: Throwable) { "" }
 
-    private fun visible(): List<VideoHit> {
-        val all = synchronized(hits) { hits.values.toList() }
+    private fun visible(t: BTab = tab): List<VideoHit> {
+        val all = synchronized(t.hits) { t.hits.values.toList() }
         val masterHosts = all.filter { it.master }.map { hostOf(it.url) }.toSet()
         return all.filter { it.ok && !(it.media && hostOf(it.url) in masterHosts) }
             .sortedWith(compareBy<VideoHit>({ it.rank() }, { -it.durMs }, { -it.size }))
@@ -560,7 +643,7 @@ class BrowserController(private val act: Activity) {
     }
 
     private val refreshRun = Runnable {
-        count = visible().count { it.rank() < 2 }
+        tabs.toList().forEach { tb -> tb.count = visible(tb).count { h -> h.rank() < 2 } }
         if (sheet?.isShowing == true) buildRows()
     }
 
@@ -616,7 +699,7 @@ class BrowserController(private val act: Activity) {
         for (h in v) list.addView(row(h))
     }
 
-    private fun pageTitle(): String = (web.title ?: "").replace(Regex("[\\t\\r\\n]+"), " ").trim()
+    private fun pageTitle(): String = (tab.web?.title ?: "").replace(Regex("[\\t\\r\\n]+"), " ").trim()
 
     private fun row(h: VideoHit): View {
         val thumb = ImageView(act).apply {
@@ -656,9 +739,9 @@ class BrowserController(private val act: Activity) {
             text = "↓"; setTextColor(Color.WHITE); textSize = 20f; gravity = Gravity.CENTER
             background = bg(0x22FFFFFF, dp(20).toFloat())
             setOnClickListener {
-                WebHeaders.use(h.ref.ifBlank { pageUrl })
+                WebHeaders.use(h.ref.ifBlank { tab.pageUrl })
                 val nm = pageTitle().ifEmpty { name.substringBeforeLast('.').ifEmpty { "فيديو" } }
-                DownloadService.enqueue(act, nm, h.url)
+                DownloadService.enqueue(act, nm, h.url, tab.pageUrl.ifBlank { h.ref })
                 Toast.makeText(act, "بدأ التنزيل، تابعه من تبويب التنزيلات", Toast.LENGTH_SHORT).show()
             }
         }
@@ -681,7 +764,8 @@ class BrowserController(private val act: Activity) {
     private fun play(h: VideoHit) {
         sheet?.dismiss()
         pauseWeb()
-        WebHeaders.use(h.ref.ifBlank { pageUrl })
+        WebHeaders.use(h.ref.ifBlank { tab.pageUrl })
+        WebHeaders.pageSrc = tab.pageUrl.ifBlank { h.ref }
         BrowserBridge.pending = true
         BrowserBridge.inApp = true
         onPlay?.invoke(h.url, pageTitle().take(80).ifEmpty { null })
@@ -691,26 +775,23 @@ class BrowserController(private val act: Activity) {
 
     fun onResume() {
         resumed = true
-        if (webLazy.isInitialized()) { web.onResume(); startScan() }
+        tab.web?.let { it.onResume(); startScan() }
     }
 
     fun onPause() {
         resumed = false
         handler.removeCallbacks(scanLoop)
-        if (webLazy.isInitialized()) {
-            pauseWeb()
-            web.onPause()
-            try { CookieManager.getInstance().flush() } catch (_: Throwable) {}
-        }
+        tabs.toList().forEach { t -> t.web?.let { pauseWeb(t); it.onPause() } }
+        try { CookieManager.getInstance().flush() } catch (_: Throwable) {}
     }
 
     fun destroy() {
         handler.removeCallbacksAndMessages(null)
         sheet?.dismiss()
         pool.shutdownNow()
-        if (webLazy.isInitialized()) {
-            (web.parent as? ViewGroup)?.removeView(web)
-            web.destroy()
+        tabs.toList().forEach { t ->
+            t.web?.let { w -> (w.parent as? ViewGroup)?.removeView(w); try { w.destroy() } catch (_: Throwable) {} }
+            t.web = null
         }
     }
 }
