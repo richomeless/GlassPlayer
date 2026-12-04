@@ -198,7 +198,7 @@ private fun DlRow(
     // الترتيب الفعلي (يسار ← يمين) ثابت مهما كان اتجاه اللغة: صورة، نص، زر
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Row(
-            if (d.state == 2) base.liveGlass(18.dp, onPlay) else base.glass(18.dp),
+            if (d.state == 2) base.liveGlassLc(18.dp, onPlay) { menu = true } else base.glass(18.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(Modifier.width(132.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.28f)), contentAlignment = Alignment.Center) {

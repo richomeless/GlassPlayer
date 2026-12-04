@@ -5,36 +5,40 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import kotlin.math.roundToInt
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
@@ -62,6 +66,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +78,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
@@ -85,6 +93,7 @@ import androidx.compose.ui.unit.sp
 
 private val IGo = mkIcon("M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z")
 private val IRefresh = mkIcon("M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z")
+private val IShield = mkIcon("M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-1.2 14.6l-3.6-3.6 1.4-1.4 2.2 2.2 4.6-4.6 1.4 1.4-6 6z")
 private val IClose = mkIcon("M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z")
 
 // آخر المواقع اللي فتحتها بالمتصفح الداخلي
@@ -113,7 +122,6 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
     val focus = LocalFocusManager.current
     var hist by remember { mutableStateOf(BrowserHistory.load(ctx)) }
     var text by remember { mutableStateOf("") }
-    var showTabs by remember { mutableStateOf(false) }
     LaunchedEffect(br.home) { if (br.home) hist = BrowserHistory.load(ctx) }
     // لو طلعنا من التبويب نوقف أي صوت يشتغل بالصفحة
     DisposableEffect(Unit) { onDispose { br.pauseWeb() } }
@@ -123,9 +131,13 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
     )
     if (!br.home) {
         val dens = LocalDensity.current
-        var boxSize by remember { mutableStateOf(IntSize.Zero) }
-        Box(Modifier.fillMaxSize().onSizeChanged { boxSize = it }) {
-            // الصفحة تمتد تحت الهيدر الزجاجي وشريط العنوان (وتظهر خلفهم عند النزول)، وتبدأ تحتهم بمسافة علوية
+        val hhPx = with(dens) { hh.toPx() }
+        var areaW by remember { mutableIntStateOf(0) }
+        var areaH by remember { mutableIntStateOf(0) }
+        // الصفحة تبدأ تحت الهيدر وشريط العنوان، وتظهر خلفهما وقت التمرير (الهيدر زجاج شفاف)
+        val barPx = br.barPx
+        SideEffect { br.topInsetDp = ((hhPx + barPx) / dens.density).roundToInt() }
+        Box(Modifier.fillMaxSize().onSizeChanged { areaW = it.width; areaH = it.height }) {
             androidx.compose.runtime.key(br.tab.id) {
                 AndroidView(
                     factory = {
@@ -136,41 +148,9 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
                     modifier = Modifier.fillMaxSize().navigationBarsPadding().imePadding()
                 )
             }
-            Column(
-                Modifier.fillMaxWidth().align(Alignment.TopStart)
-                    .onSizeChanged { br.topPadDp = (it.height / dens.density).toInt(); br.applyTopPad() }
-                    .padding(top = hh)
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).glass(18.dp).padding(start = 4.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextField(
-                        value = br.urlText, onValueChange = { br.urlText = it }, singleLine = true,
-                        textStyle = TextStyle(textDirection = TextDirection.Ltr, fontSize = 14.sp),
-                        modifier = Modifier.weight(1f).onFocusChanged { br.editing = it.isFocused },
-                        colors = fieldColors,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
-                        keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); br.open(br.urlText) })
-                    )
-                    AdBtn(br)
-                    TabsBtn(br.tabs.size) { focus.clearFocus(); br.snapshot(); showTabs = true }
-                    Box(Modifier.size(44.dp).clickable { br.reload() }, contentAlignment = Alignment.Center) {
-                        Icon(IRefresh, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
-                    }
-                    Box(Modifier.size(44.dp).clickable { focus.clearFocus(); br.goHome() }, contentAlignment = Alignment.Center) {
-                        Icon(IClose, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
-                    }
-                }
-                Box(Modifier.fillMaxWidth().height(2.dp)) {
-                    if (br.progress in 1..99) LinearProgressIndicator(
-                        progress = { br.progress / 100f }, color = pal.dot, trackColor = Color.Transparent,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-            VideoFab(br, boxSize, with(dens) { (hh + 70.dp).toPx() })
-            if (showTabs) TabsOverlay(hh, br) { showTabs = false }
+            // زر الفيديوهات العائم: يتوهج لما يلقط فيديو، وتقدر تسحبه لأي مكان
+            DiscoverFab(br, areaW, areaH, hhPx + br.barPx)
+            if (br.showTabs) TabsOverlay(hh, br) { br.showTabs = false }
         }
         return
     }
@@ -195,7 +175,7 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
                     Icon(IGo, contentDescription = null, tint = pal.text, modifier = Modifier.size(22.dp))
                 }
                 AdBtn(br)
-                TabsBtn(br.tabs.size) { focus.clearFocus(); showTabs = true }
+                TabsBtn(br.tabs.size) { focus.clearFocus(); br.showTabs = true }
             }
         }
         item {
@@ -217,7 +197,7 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
             }
         }
     }
-    if (showTabs) TabsOverlay(hh, br) { showTabs = false }
+    if (br.showTabs) TabsOverlay(hh, br) { br.showTabs = false }
     }
 }
 
@@ -232,69 +212,146 @@ private fun TabsBtn(n: Int, onClick: () -> Unit) {
     }
 }
 
-private val IShield = mkIcon("M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z")
-
-// زر حجب الإعلانات: أخضر لما يكون مفعّل
+// شريط عنوان المتصفح: زجاج مثلّج حقيقي (نفس تمويه الهيدر بنفس الدرجة) فوق الصفحة، وتظهر الصفحة من خلفه وقت التمرير
 @Composable
-private fun AdBtn(br: BrowserController) {
+fun BoxScope.BrowserBar(
+    hh: Dp, br: BrowserController, layer: androidx.compose.ui.graphics.layer.GraphicsLayer,
+    frost: androidx.compose.ui.graphics.RenderEffect?, presence: () -> Float
+) {
     val pal = LocalPal.current
-    Box(Modifier.size(44.dp).clickable { br.toggleAdBlock() }, contentAlignment = Alignment.Center) {
-        Icon(IShield, contentDescription = null, tint = if (br.adBlock) Color(0xFF34D399) else pal.textDim.copy(alpha = 0.6f), modifier = Modifier.size(21.dp))
+    val focus = LocalFocusManager.current
+    val pr = presence()
+    // حقل الرابط: أول ضغطة تحدد الرابط كامل (والمؤشر بآخره)
+    var tfv by remember { mutableStateOf(TextFieldValue(br.urlText)) }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(br.urlText) {
+        if (tfv.text != br.urlText) tfv = TextFieldValue(br.urlText, TextRange(br.urlText.length))
+    }
+    LaunchedEffect(focused) {
+        if (focused) {
+            delay(120)   // نستنى لين ينتهي وضع المؤشر من اللمسة نفسها
+            tfv = tfv.copy(selection = TextRange(0, tfv.text.length))
+        }
+    }
+    if (br.home || br.showTabs || pr < 0.02f) return
+    val shape = RoundedCornerShape(18.dp)
+    val fieldColors = TextFieldDefaults.colors(
+        focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+        focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent
+    )
+    Column(
+        Modifier.align(Alignment.TopStart)
+            .offset { IntOffset(0, hh.roundToPx() - (br.headerOff * pr).roundToInt()) }
+            .fillMaxWidth()
+            .onSizeChanged { br.barPx = it.height }
+            .graphicsLayer { alpha = pr }
+    ) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+            // خلفية شبه معتمة بدل التمويه الحي: تمويه صفحة الويب الشغالة كان يسبب وميض أسود
+            Box(Modifier.matchParentSize().background(pal.bg1.copy(alpha = 0.88f), shape))
+            Box(Modifier.matchParentSize().background(pal.glassFill, shape).border(1.dp, pal.glassStroke, shape))
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextField(
+                    value = tfv, onValueChange = { tfv = it; br.urlText = it.text }, singleLine = true,
+                    textStyle = TextStyle(textDirection = TextDirection.Ltr, fontSize = 14.sp),
+                    modifier = Modifier.weight(1f).onFocusChanged { br.editing = it.isFocused; focused = it.isFocused },
+                    colors = fieldColors,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
+                    keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); br.open(br.urlText) })
+                )
+                AdBtn(br)
+                TabsBtn(br.tabs.size) { focus.clearFocus(); br.captureThumb(); br.showTabs = true }
+                Box(Modifier.size(44.dp).clickable { br.reload() }, contentAlignment = Alignment.Center) {
+                    Icon(IRefresh, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
+                }
+                Box(Modifier.size(44.dp).clickable { focus.clearFocus(); br.goHome() }, contentAlignment = Alignment.Center) {
+                    Icon(IClose, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(2.dp)) {
+            if (br.progress in 1..99) LinearProgressIndicator(
+                progress = { br.progress / 100f }, color = pal.dot, trackColor = Color.Transparent,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
-// زر الفيديوهات العائم: زجاج مثلّج، يتوهج بالأخضر لما يلقط فيديو، وتقدر تسحبه لأي مكان
+// زر مانع الإعلانات: درع أخضر لما يكون شغّال، ورمادي لما يكون مطفأ
 @Composable
-private fun BoxScope.VideoFab(br: BrowserController, parent: IntSize, topPx: Float) {
+private fun AdBtn(br: BrowserController) {
+    val pal = LocalPal.current
+    Box(Modifier.size(44.dp).clickable { br.toggleAdblock() }, contentAlignment = Alignment.Center) {
+        Icon(IShield, contentDescription = null, tint = if (br.adblock) Color(0xFF34D399) else pal.textDim.copy(alpha = 0.55f),
+            modifier = Modifier.size(22.dp))
+    }
+}
+
+// زر الفيديوهات: زجاج مثلّج، يتوهج بلون نعناعي نابض لما يلقط فيديو، ويتحرك بالسحب (ويتذكّر مكانه)
+@Composable
+private fun BoxScope.DiscoverFab(br: BrowserController, areaW: Int, areaH: Int, topLimit: Float) {
     val pal = LocalPal.current
     val dens = LocalDensity.current
+    var w by remember { mutableIntStateOf(0) }
+    var h by remember { mutableIntStateOf(0) }
     val found = br.count > 0
-    val glow = Color(0xFF34D399)
-    val inf = rememberInfiniteTransition(label = "fab")
-    val pulse by inf.animateFloat(0.35f, 1f, infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "pulse")
-    val on by animateFloatAsState(if (found) 1f else 0f, tween(400), label = "fabOn")
-    val g = on * pulse
-    var btn by remember { mutableStateOf(IntSize.Zero) }
-    val padX = with(dens) { 32.dp.toPx() }
-    val padY = with(dens) { 24.dp.toPx() } + WindowInsets.navigationBars.getBottom(dens)
-    val shape = RoundedCornerShape(26.dp)
+    val mint = Color(0xFF3DF2B0)
+    val glow by animateFloatAsState(if (found) 1f else 0f, tween(500), label = "fabGlow")
+    val pulse by rememberInfiniteTransition(label = "fabPulse").animateFloat(
+        initialValue = 0.35f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "fabP"
+    )
+    val endM = with(dens) { 16.dp.toPx() }
+    val botM = with(dens) { 24.dp.toPx() } + WindowInsets.navigationBars.getBottom(dens)
+    // حدود السحب: ما يطلع من الشاشة ولا يدخل تحت الهيدر
+    val minX = -(areaW - w - endM).coerceAtLeast(0f)
+    val maxX = endM
+    val minY = -(areaH - h - botM - topLimit).coerceAtLeast(0f)
+    val maxY = with(dens) { 16.dp.toPx() }
     Box(
         Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 24.dp)
-            .offset { IntOffset(br.fabX.roundToInt(), br.fabY.roundToInt()) }
-            .onSizeChanged { btn = it }
-            .pointerInput(parent, btn, topPx) {
-                detectDragGestures(onDragEnd = { br.saveFab() }, onDragCancel = { br.saveFab() }) { change, amt ->
+            .offset { IntOffset(br.fabX.coerceIn(minX, maxX).roundToInt(), br.fabY.coerceIn(minY, maxY).roundToInt()) }
+            .onSizeChanged { w = it.width; h = it.height }
+            .pointerInput(minX, maxX, minY, maxY) {
+                detectDragGestures(onDragEnd = { br.saveFab() }, onDragCancel = { br.saveFab() }) { change, drag ->
                     change.consume()
-                    val minX = -(parent.width - btn.width - padX).coerceAtLeast(0f)
-                    val minY = -(parent.height - btn.height - padY - topPx).coerceAtLeast(0f)
-                    br.fabX = (br.fabX + amt.x).coerceIn(minX, 0f)
-                    br.fabY = (br.fabY + amt.y).coerceIn(minY, 0f)
+                    br.fabX = (br.fabX.coerceIn(minX, maxX) + drag.x).coerceIn(minX, maxX)
+                    br.fabY = (br.fabY.coerceIn(minY, maxY) + drag.y).coerceIn(minY, maxY)
                 }
             }
-            .drawBehind {
-                if (g > 0.01f) drawCircle(
-                    Brush.radialGradient(listOf(glow.copy(alpha = 0.55f * g), Color.Transparent), center = center, radius = size.maxDimension),
-                    radius = size.maxDimension
-                )
-            }
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.10f))))
-            .border(1.2.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.8f), glow.copy(alpha = 0.25f + 0.6f * g), Color.White.copy(alpha = 0.25f))), shape)
-            .clickable { br.onFab() }
-            .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).background(if (found) glow else pal.textDim.copy(alpha = 0.5f), CircleShape))
-            Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier
+                .drawBehind {
+                    // هالة متوهجة حول الزر (طبقات تخف تدريجياً للخارج)
+                    if (glow > 0.01f) {
+                        val a = glow * (0.30f + 0.55f * pulse)
+                        for (i in 1..7) {
+                            val e = i * 4.dp.toPx()
+                            drawRoundRect(
+                                mint.copy(alpha = (a * 0.17f / i).coerceIn(0f, 1f)),
+                                topLeft = Offset(-e, -e), size = Size(size.width + 2 * e, size.height + 2 * e),
+                                cornerRadius = CornerRadius(26.dp.toPx() + e)
+                            )
+                        }
+                    }
+                }
+                .liveGlass(26.dp) { br.onFab() }
+                // لمعة الزجاج المثلّج + صبغة نعناعية تقوى لما يلقط فيديو
+                .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.26f), Color.White.copy(alpha = 0.05f))))
+                .background(Brush.verticalGradient(listOf(mint.copy(alpha = 0.34f * glow), mint.copy(alpha = 0.10f * glow))))
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+        ) {
             Text(
-                if (found) "الفيديوهات · ${br.count}" else "ما لقطت فيديو",
+                if (found) "▶  الفيديوهات · ${br.count}" else "▶  ما لقطت فيديو",
                 color = pal.text, fontWeight = FontWeight.Bold, fontSize = 15.sp
             )
         }
     }
 }
 
-// شبكة التبويبات المفتوحة (بطاقات مستطيلة مثل كروم): اختيار، إغلاق، أو تبويب جديد
+// التبويبات المفتوحة: شبكة بطاقات مستطيلة مثل كروم (عنوان + زر إغلاق + صورة مصغّرة للصفحة)
 @Composable
 private fun TabsOverlay(hh: Dp, br: BrowserController, onClose: () -> Unit) {
     val pal = LocalPal.current
@@ -319,38 +376,46 @@ private fun TabsOverlay(hh: Dp, br: BrowserController, onClose: () -> Unit) {
                     }
                 }
             }
-            itemsIndexed(br.tabs, key = { _, t -> t.id }) { i, t ->
+            gridItemsIndexed(br.tabs, key = { _, t -> t.id }) { i, t ->
                 TabCard(t, i == br.curIdx, onClick = { br.switchTo(i); onClose() }, onClose = { br.closeTab(i) })
             }
         }
     }
 }
 
-// بطاقة تبويب: العنوان وزر الإغلاق فوق، ولقطة الصفحة تحتهم
 @Composable
 private fun TabCard(t: BTab, sel: Boolean, onClick: () -> Unit, onClose: () -> Unit) {
     val pal = LocalPal.current
     val shape = RoundedCornerShape(16.dp)
+    val title = if (t.home) "صفحة جديدة" else t.title.ifBlank { t.urlText }
     Column(
-        Modifier.fillMaxWidth().aspectRatio(0.78f).liveGlass(16.dp, onClick)
+        Modifier.fillMaxWidth().aspectRatio(0.8f)
+            .glass(16.dp)
             .then(if (sel) Modifier.border(2.dp, pal.dot, shape) else Modifier)
+            .clickable(onClick = onClick)
     ) {
-        Row(Modifier.fillMaxWidth().height(36.dp).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (t.home) "صفحة جديدة" else t.title.ifBlank { t.urlText },
-                color = pal.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+        Row(Modifier.fillMaxWidth().height(40.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = pal.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Box(Modifier.size(34.dp).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(38.dp).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
                 Icon(IClose, contentDescription = null, tint = pal.textDim, modifier = Modifier.size(16.dp))
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
-            val pv = t.preview
-            if (pv != null && !t.home) Image(pv, contentDescription = null, contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
-            else Text(
-                if (t.home) "＋" else (t.urlText.removePrefix("https://").removePrefix("http://").removePrefix("www.").firstOrNull()?.uppercase() ?: "•"),
-                color = pal.textDim, fontSize = 28.sp
-            )
+        Box(
+            Modifier.fillMaxWidth().weight(1f).padding(start = 6.dp, end = 6.dp, bottom = 6.dp)
+                .clip(RoundedCornerShape(11.dp)).background(Color.Black.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center
+        ) {
+            val b = t.thumb
+            if (!t.home && b != null) {
+                Image(bitmap = b.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
+            } else {
+                Text(
+                    if (t.home) "＋" else (title.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "•"),
+                    color = pal.textDim, fontSize = 34.sp, fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }

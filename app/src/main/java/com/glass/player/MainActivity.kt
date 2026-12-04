@@ -218,6 +218,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // تنزيلات انقطعت بسبب إغلاق التطبيق: نستكملها
+        try { Downloads.resumePending(applicationContext) } catch (_: Throwable) {}
         // فتح جديد للتطبيق (مو من إشعار التشغيل ولا من فيديو خارجي): ما نكمل أي فيديو كان شغال قبل الإغلاق
         val coldStart = savedInstanceState == null &&
             intent?.getBooleanExtra("open_player", false) != true && intent?.action != android.content.Intent.ACTION_VIEW
@@ -964,7 +966,12 @@ fun impactBuzz(v: View, s: Float) {
 
 // زر حي: يصغر وهو مضغوط ويرتد، يتوهج عند اللمس، وإطاره يلمع بدوران بطيء جداً وسلس، مع هزة عند الضغط وعند الرفع
 @Composable
-fun Modifier.liveGlass(r: Dp, onClick: () -> Unit): Modifier {
+fun Modifier.liveGlass(r: Dp, onClick: () -> Unit): Modifier = liveGlassLc(r, onClick, null)
+
+// نفس الزر الحي مع ضغطة طويلة اختيارية
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Modifier.liveGlassLc(r: Dp, onClick: () -> Unit, onLongClick: (() -> Unit)?): Modifier {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val view = androidx.compose.ui.platform.LocalView.current
@@ -1007,7 +1014,7 @@ fun Modifier.liveGlass(r: Dp, onClick: () -> Unit): Modifier {
                 size = Size(size.width - w, size.height - w), cornerRadius = cr,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(w), alpha = 0.8f + 0.2f * gl)
         }
-        .clickable(interactionSource = src, indication = null, onClick = onClick)
+        .combinedClickable(interactionSource = src, indication = null, onClick = onClick, onLongClick = onLongClick)
 }
 
 // خط التطبيق: Instrument Sans (رزين وهادئ). خط الشعار: Tektur (فضائي). الحروف العربية تنزل على خط النظام تلقائياً
@@ -2212,7 +2219,8 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
 
     val pal = LocalPal.current
     val favUrls = remember(favs) { favs.map { it.url }.toHashSet() }
-    val hh = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 112.dp
+    val sbH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val hh = sbH + 112.dp
     val layer = rememberGraphicsLayer()
     val frost = remember { if (Build.VERSION.SDK_INT >= 31) frostEffect(110f) else null }
     var menuMore by remember { mutableStateOf(false) }
@@ -2275,6 +2283,11 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         }) {
             Box(Modifier.fillMaxSize().background(pal.bg1)) {
                 // الخلفية والقنوات كلها تتسجل في طبقة وحدة، وتنرسم تحت الهيدر فقط
+                // وجود صفحة المتصفح (وهي مفتوحة على موقع): 0 = غير ظاهرة، 1 = ظاهرة كاملة. نستخدمها لشريط عنوان المتصفح الزجاجي
+                val brIdxH = lists.indexOf(BR_KEY)
+                fun brPresence(): Float = if (brIdxH < 0 || br.home) 0f else (1f - kotlin.math.abs(pagePos() - brIdxH)).coerceIn(0f, 1f)
+                // صفحة ويب ظاهرة (ولو جزئياً): ما نمرر طبقتها داخل التمويه، لأن WebView داخل تمويه حي يومض أسود
+                fun webShown(): Boolean = brIdxH >= 0 && !br.home && kotlin.math.abs(pagePos() - brIdxH) < 1f
                 Box(Modifier.fillMaxSize().drawWithContent {
                     layer.record { this@drawWithContent.drawContent() }
                     clipRect(top = hh.toPx()) { drawLayer(layer) }
@@ -2377,10 +2390,12 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                     }
                 }
                 // الهيدر: زجاج مضبب حقيقي، نفس الطبقة لكن مموهة بقوة
-                Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(hh)) {
+                Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(hh)
+                    .graphicsLayer { translationY = -(br.headerOff * brPresence()) }) {
                     Box(Modifier.fillMaxSize()
-                        .graphicsLayer { renderEffect = frost; clip = true }
-                        .drawBehind { drawLayer(layer) })
+                        .graphicsLayer { renderEffect = if (webShown()) null else frost; clip = true }
+                        .drawBehind { if (!webShown()) drawLayer(layer) })
+                    Box(Modifier.fillMaxSize().drawBehind { if (webShown()) drawRect(pal.bg1.copy(alpha = 0.9f)) })
                     Box(Modifier.fillMaxSize().background(pal.headerTint))
                     // حافة الهيدر السفلية: مذنّب متوهج متغير الألوان وذيل يتلاشى
                     Box(Modifier.align(Alignment.BottomCenter).offset(y = 30.dp).fillMaxWidth().height(60.dp).drawBehind {
@@ -2494,6 +2509,12 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                             })
                     }
                 }
+                // شريحة خلف شريط الحالة: تظهر تدريجياً لما الهيدر ينسحب لفوق
+                Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(sbH)
+                    .graphicsLayer { alpha = ((br.headerOff * brPresence()) / 112.dp.toPx()).coerceIn(0f, 1f) }
+                    .background(pal.bg1.copy(alpha = 0.92f)))
+                // شريط عنوان المتصفح: فوق الصفحة، ويبقى ظاهر لما الهيدر ينسحب
+                BrowserBar(hh, br, layer, frost) { brPresence() }
             }
         }
 
