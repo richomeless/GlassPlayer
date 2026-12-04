@@ -1467,14 +1467,15 @@ fun Chip(text: String, sel: () -> Float, modifier: Modifier = Modifier, onLong: 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Tile(c: Channel, fav: Boolean, onLong: () -> Unit, onClick: (Rect) -> Unit) {
+fun Tile(c: Channel, fav: Boolean, onLong: (Offset) -> Unit, onClick: (Rect) -> Unit) {
     // نحفظ مكان البطاقة بدون ما نسبب إعادة رسم، ونستخدمه وقت الضغط لانيميشن الفتح
     val holder = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val pp = remember { PressPos() }
     val thumb = rememberThumb(c.url)
     Column(
-        Modifier.combinedClickable(
+        Modifier.trackPress(pp).combinedClickable(
             onClick = { onClick(holder[0]?.let { if (it.isAttached) it.boundsInRoot() else Rect.Zero } ?: Rect.Zero) },
-            onLongClick = onLong
+            onLongClick = { onLong(pp.root()) }
         ),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1896,6 +1897,64 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
             } catch (_: Throwable) {}
         }
     }
+    // ---------- ضغطة طويلة على فيديو من المعرض: مشاركة / إعادة تسمية / حذف ----------
+    var libMenu by remember { mutableStateOf<Pair<Channel, Offset>?>(null) }
+    var libRename by remember { mutableStateOf<Channel?>(null) }
+    var pendingRename by remember { mutableStateOf<Pair<android.net.Uri, String>?>(null) }
+    fun reloadLibrary() {
+        scope.launch {
+            folders = withContext(Dispatchers.IO) { loadFolders(ctx) }
+            for (k in listChannels.keys.toList()) listChannels[k] = withContext(Dispatchers.IO) { loadVideos(ctx, k) }
+        }
+    }
+    fun renameNow(u: android.net.Uri, newName: String): Boolean = try {
+        val cv = android.content.ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, newName) }
+        ctx.contentResolver.update(u, cv, null, null) > 0
+    } catch (e: SecurityException) { throw e } catch (_: Throwable) { false }
+    val writeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        val pr = pendingRename
+        pendingRename = null
+        if (r.resultCode == Activity.RESULT_OK && pr != null) {
+            val ok = try { renameNow(pr.first, pr.second) } catch (_: Throwable) { false }
+            Toast.makeText(ctx, if (ok) "تم تغيير الاسم" else "ما قدرت أغيّر الاسم", Toast.LENGTH_SHORT).show()
+            if (ok) reloadLibrary()
+        }
+    }
+    val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK) { Toast.makeText(ctx, "تم حذف الفيديو", Toast.LENGTH_SHORT).show(); reloadLibrary() }
+    }
+    fun deleteVideo(ch: Channel) {
+        try {
+            val pi = MediaStore.createDeleteRequest(ctx.contentResolver, listOf(android.net.Uri.parse(ch.url)))
+            deleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+        } catch (_: Throwable) { Toast.makeText(ctx, "ما قدرت أحذف الفيديو", Toast.LENGTH_SHORT).show() }
+    }
+    fun libCurrentName(u: android.net.Uri): String = try {
+        var n = ""
+        ctx.contentResolver.query(u, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) n = c.getString(0) ?: "" }
+        n
+    } catch (_: Throwable) { "" }
+    fun renameVideo(ch: Channel, newBase: String) {
+        val u = android.net.Uri.parse(ch.url)
+        val clean = newBase.replace(Regex("[\\\\/:*?\"<>|\\t\\r\\n]+"), " ").trim().trimEnd('.').trim()
+        if (clean.isEmpty()) { Toast.makeText(ctx, "الاسم فاضي", Toast.LENGTH_SHORT).show(); return }
+        val old = libCurrentName(u)
+        val ext = if (old.contains('.')) old.substringAfterLast('.') else ""
+        val newName = if (ext.isNotEmpty()) "$clean.$ext" else clean
+        if (newName == old) return
+        try {
+            val ok = renameNow(u, newName)
+            Toast.makeText(ctx, if (ok) "تم تغيير الاسم" else "ما قدرت أغيّر الاسم", Toast.LENGTH_SHORT).show()
+            if (ok) reloadLibrary()
+        } catch (_: SecurityException) {
+            // الملف مو تبعنا: نطلب إذن المستخدم، وبعد الموافقة نكمل التسمية
+            try {
+                pendingRename = u to newName
+                val pi = MediaStore.createWriteRequest(ctx.contentResolver, listOf(u))
+                writeLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+            } catch (_: Throwable) { pendingRename = null; Toast.makeText(ctx, "ما قدرت أغيّر الاسم", Toast.LENGTH_SHORT).show() }
+        }
+    }
     var showSettings by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(player?.isPlaying == true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -2221,10 +2280,15 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     val favUrls = remember(favs) { favs.map { it.url }.toHashSet() }
     val sbH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val hh = sbH + 112.dp
+    // انسحاب الهيدر في المتصفح: حركة سلسة (والصفحة تتمدد معه فما يبقى فراغ أسود)
+    val hdrPx = with(androidx.compose.ui.platform.LocalDensity.current) { 112.dp.toPx() }
+    val hdrAnim = animateFloatAsState(if (br.headerHidden) hdrPx else 0f, tween(230, easing = FastOutSlowInEasing), label = "hdrOff")
+    LaunchedEffect(Unit) { snapshotFlow { hdrAnim.value }.collect { br.headerOff = it } }
     val layer = rememberGraphicsLayer()
     val frost = remember { if (Build.VERSION.SDK_INT >= 31) frostEffect(110f) else null }
     var menuMore by remember { mutableStateOf(false) }
     var menuSort by remember { mutableStateOf(false) }
+    var menuBr by remember { mutableStateOf(false) }
     var sorts by remember { mutableStateOf(store.sorts()) }
     var counts by remember { mutableStateOf(store.counts()) }
     // عدد مرات التشغيل يتحدّث لما ترجع للقائمة (عشان ما تتحرك البطاقات وأنت داخل قناة)
@@ -2273,6 +2337,19 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         ic.isAppearanceLightNavigationBars = !pal.dark && cur == null
     }
 
+    libMenu?.let { (ch, pos) ->
+        GlassLongMenu(pos, listOf(
+            LongItem("مشاركة") { shareVideoUri(ctx, ch.url) },
+            LongItem("إعادة التسمية") { libRename = ch },
+            LongItem("حذف", danger = true) { deleteVideo(ch) }
+        ), onDismiss = { libMenu = null })
+    }
+    libRename?.let { ch ->
+        val old = libCurrentName(android.net.Uri.parse(ch.url))
+        val ext = if (old.contains('.')) old.substringAfterLast('.') else ""
+        val base = if (old.isNotEmpty()) old.substringBeforeLast('.') else ch.name
+        GlassRenameDialog(base, ext, onDone = { nm -> libRename = null; renameVideo(ch, nm) }, onCancel = { libRename = null })
+    }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Box(Modifier.fillMaxSize().graphicsLayer {
             // الواجهة الرئيسية تصغر وتخفت شوي وقت ما الفيديو يفتح فوقها
@@ -2304,6 +2381,11 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                             // وأي سحب مائل (حتى لو مال الإصبع) يعتبر تمرير عمودي للقائمة
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                // بصفحة المتصفح: حافتا الشاشة (يمين ويسار) ما تستجيب للسحب بين القوائم، عشان ما تتعارض مع إيماءة الرجوع بأندرويد
+                                if (pager.currentPage == 0) {
+                                    val edgeW = 32.dp.toPx()
+                                    if (down.position.x < edgeW || down.position.x > size.width - edgeW) return@awaitEachGesture
+                                }
                                 // لو الصفحة تكمل انزلاقها من سحبة سابقة نمسكها بإصبعنا، وغير كذا (ضغط شريحة) نتجاهل
                                 var caught = false
                                 if (pager.isScrollInProgress) {
@@ -2371,7 +2453,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(shownList, contentType = { "tile" }) { ch ->
-                                    Tile(ch, false, onLong = {}) { r -> start(ch, r) }
+                                    Tile(ch, false, onLong = { pos -> libMenu = ch to pos }) { r -> start(ch, r) }
                                 }
                             }
                             if (isFavPage && favs.isEmpty()) Text("اضغط مطولاً على أي فيديو لإضافته للمفضلة", color = pal.textDim,
@@ -2455,23 +2537,41 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                 fontWeight = FontWeight.Medium, letterSpacing = 2.sp,
                                 modifier = Modifier.padding(vertical = 10.dp).logoShimmer())
                             Spacer(Modifier.weight(1f))
-                            Box {
-                                Box(Modifier.size(40.dp).glass(14.dp).clickable { menuSort = true }, contentAlignment = Alignment.Center) {
-                                    Icon(ISort, contentDescription = null, tint = pal.text, modifier = Modifier.size(22.dp))
-                                }
-                                DropdownMenu(expanded = menuSort, onDismissRequest = { menuSort = false }) {
-                                    listOf("الأحدث", "أبجدي (A-Z)", "الأكثر تشغيلاً").forEachIndexed { i, t ->
-                                        DropdownMenuItem(text = { Text(if ((sorts[sortKey()] ?: 0) == i) "✓  $t" else t) }, onClick = {
-                                            val k = sortKey()
-                                            sorts = sorts + (k to i); store.saveSorts(sorts); menuSort = false
-                                            scope.launch { gridFor(lists.getOrNull(mainTab) ?: "").scrollToItem(0) }
-                                        })
+                            // بالمتصفح: زرّا الترتيب والإعدادات يتلاشيان ويظهر مكانهما زر ⋮ (إشارات مرجعية + مانع الإعلانات)
+                            val brNear by remember { derivedStateOf { brIdxH >= 0 && kotlin.math.abs(pagePos() - brIdxH) < 0.5f } }
+                            fun brFrac(): Float = if (brIdxH < 0) 0f else (1f - kotlin.math.abs(pagePos() - brIdxH)).coerceIn(0f, 1f)
+                            Box(contentAlignment = Alignment.CenterEnd) {
+                                Row(Modifier.graphicsLayer { alpha = 1f - brFrac() }, verticalAlignment = Alignment.CenterVertically) {
+                                    Box {
+                                        Box(Modifier.size(40.dp).glass(14.dp).then(if (!brNear) Modifier.clickable { menuSort = true } else Modifier), contentAlignment = Alignment.Center) {
+                                            Icon(ISort, contentDescription = null, tint = pal.text, modifier = Modifier.size(22.dp))
+                                        }
+                                        DropdownMenu(expanded = menuSort, onDismissRequest = { menuSort = false }) {
+                                            listOf("الأحدث", "أبجدي (A-Z)", "الأكثر تشغيلاً").forEachIndexed { i, t ->
+                                                DropdownMenuItem(text = { Text(if ((sorts[sortKey()] ?: 0) == i) "✓  $t" else t) }, onClick = {
+                                                    val k = sortKey()
+                                                    sorts = sorts + (k to i); store.saveSorts(sorts); menuSort = false
+                                                    scope.launch { gridFor(lists.getOrNull(mainTab) ?: "").scrollToItem(0) }
+                                                })
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(Modifier.size(40.dp).glass(14.dp).then(if (!brNear) Modifier.clickable { showSettings = true } else Modifier), contentAlignment = Alignment.Center) {
+                                        Icon(IGear, contentDescription = null, tint = pal.text, modifier = Modifier.size(22.dp))
                                     }
                                 }
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Box(Modifier.size(40.dp).glass(14.dp).clickable { showSettings = true }, contentAlignment = Alignment.Center) {
-                                Icon(IGear, contentDescription = null, tint = pal.text, modifier = Modifier.size(22.dp))
+                                Box(Modifier.graphicsLayer { alpha = brFrac() }) {
+                                    Box(Modifier.size(40.dp).glass(14.dp).then(if (brNear) Modifier.clickable { menuBr = true } else Modifier), contentAlignment = Alignment.Center) {
+                                        Icon(IMore, contentDescription = null, tint = pal.text, modifier = Modifier.size(22.dp))
+                                    }
+                                    DropdownMenu(expanded = menuBr && brNear, onDismissRequest = { menuBr = false }) {
+                                        DropdownMenuItem(text = { Text("الإشارات المرجعية") }, onClick = { menuBr = false; br.showMarks = true })
+                                        DropdownMenuItem(
+                                            text = { Text(if (br.adblock) "مانع الإعلانات: شغّال ✓" else "مانع الإعلانات: مطفأ") },
+                                            onClick = { menuBr = false; br.toggleAdblock() })
+                                    }
+                                }
                             }
                         }
                         // صف الشرائح: تقدر تسحبه عرضياً بإصبعك، وبعد كل انتقال يرجّع الشريحة المحددة لنص الشاشة
@@ -2512,7 +2612,8 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                 // شريحة خلف شريط الحالة: تظهر تدريجياً لما الهيدر ينسحب لفوق
                 Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(sbH)
                     .graphicsLayer { alpha = ((br.headerOff * brPresence()) / 112.dp.toPx()).coerceIn(0f, 1f) }
-                    .background(pal.bg1.copy(alpha = 0.92f)))
+                    
+                    .background(pal.bg1))
                 // شريط عنوان المتصفح: فوق الصفحة، ويبقى ظاهر لما الهيدر ينسحب
                 BrowserBar(hh, br, layer, frost) { brPresence() }
             }

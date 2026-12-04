@@ -90,6 +90,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.platform.LocalView
+import kotlin.math.abs
 
 private val IGo = mkIcon("M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z")
 private val IRefresh = mkIcon("M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z")
@@ -114,6 +121,47 @@ object BrowserHistory {
     }
 }
 
+// الإشارات المرجعية (بوك مارك)
+object Bookmarks {
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE)
+
+    fun load(ctx: Context): List<Pair<String, String>> =
+        (prefs(ctx).getString("br_marks", "") ?: "").split("\n").filter { it.contains("\t") }.map {
+            it.substringBefore("\t") to it.substringAfter("\t")
+        }
+
+    fun save(ctx: Context, list: List<Pair<String, String>>) {
+        prefs(ctx).edit().putString("br_marks", list.joinToString("\n") {
+            "${it.first.replace(Regex("[\\t\\r\\n]+"), " ")}\t${it.second.replace(Regex("[\\t\\r\\n]+"), "")}"
+        }).apply()
+    }
+}
+
+// اقتراحات الرابط: مواقع زرتها + إشاراتك المرجعية + مواقع شائعة
+private class UrlSug(val title: String, val url: String)
+
+private val POPULAR_SITES = listOf(
+    "YouTube" to "https://m.youtube.com", "Google" to "https://www.google.com", "Facebook" to "https://m.facebook.com",
+    "X (Twitter)" to "https://x.com", "Instagram" to "https://www.instagram.com", "TikTok" to "https://www.tiktok.com",
+    "Wikipedia" to "https://ar.wikipedia.org", "Twitch" to "https://m.twitch.tv", "Dailymotion" to "https://www.dailymotion.com",
+    "Vimeo" to "https://vimeo.com", "Reddit" to "https://www.reddit.com", "Telegram" to "https://web.telegram.org"
+)
+
+private fun buildSuggestions(ctx: Context, q: String, marks: List<Pair<String, String>>): List<UrlSug> {
+    fun norm(u: String) = u.lowercase().removePrefix("https://").removePrefix("http://").removePrefix("www.").trimEnd('/')
+    val all = LinkedHashMap<String, UrlSug>()
+    BrowserHistory.load(ctx).forEach { all.putIfAbsent(norm(it.second), UrlSug(it.first, it.second)) }
+    marks.forEach { all.putIfAbsent(norm(it.second), UrlSug(it.first, it.second)) }
+    POPULAR_SITES.forEach { all.putIfAbsent(norm(it.second), UrlSug(it.first, it.second)) }
+    val ql = q.lowercase().trim()
+    val list = all.values.toList()
+    if (ql.isEmpty()) return list.take(6)
+    val hit = list.filter { norm(it.url).contains(ql) || it.title.lowercase().contains(ql) }
+    // اللي يبدأ بما كتبته أول
+    return (hit.filter { norm(it.url).startsWith(ql) || it.title.lowercase().startsWith(ql) } +
+        hit.filterNot { norm(it.url).startsWith(ql) || it.title.lowercase().startsWith(ql) }).take(6)
+}
+
 // تبويب المتصفح: الصفحة الرئيسية (بحث + آخر المواقع)، وبعد الفتح يظهر المتصفح نفسه داخل التبويب مع زر الفيديوهات
 @Composable
 fun BrowserPage(hh: Dp, br: BrowserController) {
@@ -134,23 +182,31 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
         val hhPx = with(dens) { hh.toPx() }
         var areaW by remember { mutableIntStateOf(0) }
         var areaH by remember { mutableIntStateOf(0) }
-        // الصفحة تبدأ تحت الهيدر وشريط العنوان، وتظهر خلفهما وقت التمرير (الهيدر زجاج شفاف)
-        val barPx = br.barPx
-        SideEffect { br.topInsetDp = ((hhPx + barPx) / dens.density).roundToInt() }
+        val fallbackBar = with(dens) { 70.dp.roundToPx() }
         Box(Modifier.fillMaxSize().onSizeChanged { areaW = it.width; areaH = it.height }) {
-            androidx.compose.runtime.key(br.tab.id) {
-                AndroidView(
-                    factory = {
-                        val w = br.web
-                        (w.parent as? android.view.ViewGroup)?.removeView(w)
-                        w
-                    },
-                    modifier = Modifier.fillMaxSize().navigationBarsPadding().imePadding()
-                )
+            // الصفحة تبدأ فعلياً تحت الهيدر وشريط العنوان (ما في شي منها يختفي خلفهما)،
+            // ولما الهيدر ينسحب لفوق بالتمرير تكبر الصفحة وتاخذ مكانه
+            Box(Modifier.fillMaxSize().layout { m, c ->
+                val bar = if (br.barPx > 0) br.barPx else fallbackBar
+                val top = (hhPx - br.headerOff + bar).roundToInt().coerceIn(0, c.maxHeight)
+                val p = m.measure(Constraints.fixed(c.maxWidth, (c.maxHeight - top).coerceAtLeast(0)))
+                layout(c.maxWidth, c.maxHeight) { p.place(0, top) }
+            }) {
+                androidx.compose.runtime.key(br.tab.id) {
+                    AndroidView(
+                        factory = {
+                            val w = br.web
+                            (w.parent as? android.view.ViewGroup)?.removeView(w)
+                            w
+                        },
+                        modifier = Modifier.fillMaxSize().navigationBarsPadding().imePadding()
+                    )
+                }
             }
             // زر الفيديوهات العائم: يتوهج لما يلقط فيديو، وتقدر تسحبه لأي مكان
-            DiscoverFab(br, areaW, areaH, hhPx + br.barPx)
+            DiscoverFab(br, areaW, areaH, hhPx + (if (br.barPx > 0) br.barPx else fallbackBar))
             if (br.showTabs) TabsOverlay(hh, br) { br.showTabs = false }
+            if (br.showMarks) MarksOverlay(hh, br) { br.showMarks = false }
         }
         return
     }
@@ -174,7 +230,6 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
                 Box(Modifier.size(48.dp).clickable { focus.clearFocus(); open(text) }, contentAlignment = Alignment.Center) {
                     Icon(IGo, contentDescription = null, tint = pal.text, modifier = Modifier.size(22.dp))
                 }
-                AdBtn(br)
                 TabsBtn(br.tabs.size) { focus.clearFocus(); br.showTabs = true }
             }
         }
@@ -198,6 +253,7 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
         }
     }
     if (br.showTabs) TabsOverlay(hh, br) { br.showTabs = false }
+    if (br.showMarks) MarksOverlay(hh, br) { br.showMarks = false }
     }
 }
 
@@ -212,7 +268,7 @@ private fun TabsBtn(n: Int, onClick: () -> Unit) {
     }
 }
 
-// شريط عنوان المتصفح: زجاج مثلّج حقيقي (نفس تمويه الهيدر بنفس الدرجة) فوق الصفحة، وتظهر الصفحة من خلفه وقت التمرير
+// شريط عنوان المتصفح: زجاج مثلّج فوق الصفحة (والصفحة تبدأ تحته). سحب لليسار على المستطيل = النافذة الأعلى، وكتابة الرابط تنزّل اقتراحات
 @Composable
 fun BoxScope.BrowserBar(
     hh: Dp, br: BrowserController, layer: androidx.compose.ui.graphics.layer.GraphicsLayer,
@@ -220,6 +276,8 @@ fun BoxScope.BrowserBar(
 ) {
     val pal = LocalPal.current
     val focus = LocalFocusManager.current
+    val ctx = LocalContext.current
+    val view = LocalView.current
     val pr = presence()
     // حقل الرابط: أول ضغطة تحدد الرابط كامل (والمؤشر بآخره)
     var tfv by remember { mutableStateOf(TextFieldValue(br.urlText)) }
@@ -233,58 +291,154 @@ fun BoxScope.BrowserBar(
             tfv = tfv.copy(selection = TextRange(0, tfv.text.length))
         }
     }
-    if (br.home || br.showTabs || pr < 0.02f) return
+    val curPage = br.curUrl()
+    val typedQ = tfv.text.trim().let { if (it == curPage) "" else it }
+    val sugs = remember(typedQ, focused, br.marks.size) {
+        if (focused) buildSuggestions(ctx, typedQ, br.marks.toList()) else emptyList()
+    }
+    if (br.home || br.showTabs || br.showMarks || pr < 0.02f) return
     val shape = RoundedCornerShape(18.dp)
     val fieldColors = TextFieldDefaults.colors(
         focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
         focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent
     )
+    val marked = br.marks.any { it.second == curPage }
     Column(
         Modifier.align(Alignment.TopStart)
             .offset { IntOffset(0, hh.roundToPx() - (br.headerOff * pr).roundToInt()) }
             .fillMaxWidth()
-            .onSizeChanged { br.barPx = it.height }
             .graphicsLayer { alpha = pr }
     ) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-            // خلفية شبه معتمة بدل التمويه الحي: تمويه صفحة الويب الشغالة كان يسبب وميض أسود
-            Box(Modifier.matchParentSize().background(pal.bg1.copy(alpha = 0.88f), shape))
-            Box(Modifier.matchParentSize().background(pal.glassFill, shape).border(1.dp, pal.glassStroke, shape))
-            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextField(
-                    value = tfv, onValueChange = { tfv = it; br.urlText = it.text }, singleLine = true,
-                    textStyle = TextStyle(textDirection = TextDirection.Ltr, fontSize = 14.sp),
-                    modifier = Modifier.weight(1f).onFocusChanged { br.editing = it.isFocused; focused = it.isFocused },
-                    colors = fieldColors,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
-                    keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); br.open(br.urlText) })
-                )
-                AdBtn(br)
-                TabsBtn(br.tabs.size) { focus.clearFocus(); br.captureThumb(); br.showTabs = true }
-                Box(Modifier.size(44.dp).clickable { br.reload() }, contentAlignment = Alignment.Center) {
-                    Icon(IRefresh, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
-                }
-                Box(Modifier.size(44.dp).clickable { focus.clearFocus(); br.goHome() }, contentAlignment = Alignment.Center) {
-                    Icon(IClose, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
+        Column(Modifier.fillMaxWidth().onSizeChanged { br.barPx = it.height }) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                // خلفية شبه معتمة بدل التمويه الحي: تمويه صفحة الويب الشغالة كان يسبب وميض أسود
+                Box(Modifier.matchParentSize().background(pal.bg1.copy(alpha = 0.88f), shape))
+                Box(Modifier.matchParentSize().background(pal.glassFill, shape).border(1.dp, pal.glassStroke, shape))
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp)
+                        // سحب أفقي على المستطيل: لليسار = النافذة الأعلى، لليمين = الأدنى. ونمنع سحب الحقل لتمرير الرابط
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                var tot = Offset.Zero
+                                var swiping = false
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) break
+                                    tot = ch.position - down.position
+                                    if (!swiping && abs(tot.x) > viewConfiguration.touchSlop * 0.8f && abs(tot.x) > abs(tot.y) * 1.2f) swiping = true
+                                    if (swiping) ch.consume()
+                                }
+                                if (swiping) {
+                                    val th = 48.dp.toPx()
+                                    val dir = if (tot.x < -th) 1 else if (tot.x > th) -1 else 0
+                                    if (dir != 0) {
+                                        focus.clearFocus()
+                                        buzz(view, !br.stepTab(dir))
+                                    }
+                                }
+                            }
+                        },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextField(
+                        value = tfv, onValueChange = { tfv = it; br.urlText = it.text }, singleLine = true,
+                        textStyle = TextStyle(textDirection = TextDirection.Ltr, fontSize = 14.sp),
+                        modifier = Modifier.weight(1f).onFocusChanged { br.editing = it.isFocused; focused = it.isFocused },
+                        colors = fieldColors,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
+                        keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); br.open(br.urlText) })
+                    )
+                    // النجمة: إضافة/إزالة الصفحة الحالية من الإشارات المرجعية
+                    Box(Modifier.size(44.dp).clickable { br.toggleMark() }, contentAlignment = Alignment.Center) {
+                        Icon(if (marked) IStarOn else IStarOff, contentDescription = null,
+                            tint = if (marked) Color(0xFFFFD60A) else pal.text, modifier = Modifier.size(22.dp))
+                    }
+                    TabsBtn(br.tabs.size) { focus.clearFocus(); br.captureThumb(); br.showTabs = true }
+                    Box(Modifier.size(44.dp).clickable { br.reload() }, contentAlignment = Alignment.Center) {
+                        Icon(IRefresh, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
+                    }
+                    Box(Modifier.size(44.dp).clickable { focus.clearFocus(); br.goHome() }, contentAlignment = Alignment.Center) {
+                        Icon(IClose, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
+                    }
                 }
             }
+            Box(Modifier.fillMaxWidth().height(2.dp)) {
+                if (br.progress in 1..99) LinearProgressIndicator(
+                    progress = { br.progress / 100f }, color = pal.dot, trackColor = Color.Transparent,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
-        Box(Modifier.fillMaxWidth().height(2.dp)) {
-            if (br.progress in 1..99) LinearProgressIndicator(
-                progress = { br.progress / 100f }, color = pal.dot, trackColor = Color.Transparent,
-                modifier = Modifier.fillMaxSize()
-            )
+        // قائمة الاقتراحات تنزل تحت المستطيل لما تبدأ تكتب (فوق الصفحة بدون ما تحرّكها)
+        if (focused && (sugs.isNotEmpty() || typedQ.isNotEmpty())) {
+            val ps = RoundedCornerShape(18.dp)
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(ps)
+                    .background(pal.bg1.copy(alpha = 0.97f)).border(1.dp, pal.glassStroke, ps)
+            ) {
+                if (typedQ.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { focus.clearFocus(); br.open(typedQ) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("بحث: $typedQ", color = pal.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                sugs.forEach { sg ->
+                    Column(
+                        Modifier.fillMaxWidth().clickable { focus.clearFocus(); br.open(sg.url) }
+                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                    ) {
+                        Text(sg.title, color = pal.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(sg.url, color = pal.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(textDirection = TextDirection.Ltr, fontSize = 12.sp, color = pal.textDim))
+                    }
+                }
+            }
         }
     }
 }
 
-// زر مانع الإعلانات: درع أخضر لما يكون شغّال، ورمادي لما يكون مطفأ
+// قائمة الإشارات المرجعية: بطاقات زجاجية، الضغط يفتح الصفحة وزر ✕ يزيلها
 @Composable
-private fun AdBtn(br: BrowserController) {
+private fun MarksOverlay(hh: Dp, br: BrowserController, onClose: () -> Unit) {
     val pal = LocalPal.current
-    Box(Modifier.size(44.dp).clickable { br.toggleAdblock() }, contentAlignment = Alignment.Center) {
-        Icon(IShield, contentDescription = null, tint = if (br.adblock) Color(0xFF34D399) else pal.textDim.copy(alpha = 0.55f),
-            modifier = Modifier.size(22.dp))
+    BackHandler(onBack = onClose)
+    Box(
+        Modifier.fillMaxSize().background(pal.bg1.copy(alpha = 0.97f))
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
+    ) {
+        LazyColumn(
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = hh + 8.dp, bottom = 48.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item {
+                Text("الإشارات المرجعية · ${br.marks.size}", color = pal.text, fontWeight = FontWeight.Bold, fontSize = 18.sp,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
+            }
+            if (br.marks.isEmpty()) item {
+                Text("ما في إشارات بعد. افتح أي صفحة واضغط ★ بجانب الرابط لحفظها هنا.", color = pal.textDim, fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+            }
+            items(br.marks.toList(), key = { it.second }) { m ->
+                Row(
+                    Modifier.fillMaxWidth().liveGlass(18.dp) { onClose(); br.open(m.second) },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f).padding(start = 16.dp, top = 12.dp, bottom = 12.dp)) {
+                        Text(m.first, color = pal.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(m.second, color = pal.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(textDirection = TextDirection.Ltr, fontSize = 12.sp, color = pal.textDim))
+                    }
+                    Box(Modifier.size(44.dp).clickable { br.removeMark(m.second) }, contentAlignment = Alignment.Center) {
+                        Icon(IClose, contentDescription = null, tint = pal.textDim, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
     }
 }
 

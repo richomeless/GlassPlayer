@@ -302,7 +302,9 @@ class BrowserController(private val act: Activity) {
     init { if (!restoreTabs()) tabs.add(BTab(nextTabId++)) }
 
     // الهيدر العلوي ينسحب لفوق مع تمرير الصفحة لتحت، وينزل لما ترجع لفوق (0 = ظاهر كامل، 112dp = مخفي ويبقى شريط الرابط فقط)
-    var headerOff by mutableFloatStateOf(0f)
+    var headerOff by mutableFloatStateOf(0f)      // القيمة المتحركة الفعلية (تحدّثها الواجهة من headerHidden)
+    var headerHidden by mutableStateOf(false)     // الهيدر مخفي؟ (يتحكم فيه تمرير الصفحة)
+    private var scrollAcc = 0f
     private var lastTouchMs = 0L
     private var lastBlockToast = 0L
 
@@ -327,6 +329,25 @@ class BrowserController(private val act: Activity) {
     @Volatile var topInsetDp = 0
     var barPx by mutableIntStateOf(0)           // ارتفاع شريط العنوان الزجاجي بالبكسل (يقيسه الشريط نفسه)
     var showTabs by mutableStateOf(false)       // شبكة التبويبات ظاهرة
+    var showMarks by mutableStateOf(false)      // قائمة الإشارات المرجعية ظاهرة
+
+    // الإشارات المرجعية (بوك مارك): تنحفظ وتبقى بعد إغلاق التطبيق
+    val marks = mutableStateListOf<Pair<String, String>>().apply { addAll(Bookmarks.load(act)) }
+    fun isMarked(u: String) = marks.any { it.second == u }
+    fun curUrl(): String = tab.web?.url?.takeIf { it.startsWith("http") } ?: tab.pageUrl
+    fun toggleMark() {
+        val u = curUrl()
+        if (!u.startsWith("http")) return
+        val i = marks.indexOfFirst { it.second == u }
+        if (i >= 0) { marks.removeAt(i); Toast.makeText(act, "انشالت من الإشارات المرجعية", Toast.LENGTH_SHORT).show() }
+        else {
+            val ttl = tab.title.replace(Regex("[\\t\\r\\n]+"), " ").trim().ifEmpty { u }
+            marks.add(0, ttl to u)
+            Toast.makeText(act, "انحفظت بالإشارات المرجعية", Toast.LENGTH_SHORT).show()
+        }
+        Bookmarks.save(act, marks)
+    }
+    fun removeMark(u: String) { marks.removeAll { it.second == u }; Bookmarks.save(act, marks) }
 
     // يشغّل فيديو بالمشغّل الداخلي: (الرابط، عنوان الصفحة)
     var onPlay: ((String, String?) -> Unit)? = null
@@ -433,8 +454,11 @@ class BrowserController(private val act: Activity) {
         w.setOnScrollChangeListener { v, _, y, _, oy ->
             if (resumed) ticks.onScroll(v as WebView, y, oy)
             if (t === tab && !t.home) {
-                // الهيدر يتبع اتجاه التمرير، وما ينسحب أكثر من المسافة اللي انسحبتها الصفحة (فيرجع كامل عند أعلى الصفحة)
-                headerOff = (headerOff + (y - oy)).coerceIn(0f, dp(112).toFloat()).coerceAtMost(y.toFloat().coerceAtLeast(0f))
+                // الهيدر يختفي بحركة سلسة لما تنزل بالصفحة، ويرجع لما تطلع شوي أو توصل لأعلى الصفحة (والصفحة نفسها تتحرك معه فما يبقى فراغ)
+                val d = (y - oy).toFloat()
+                if (y <= dp(8)) { scrollAcc = 0f; headerHidden = false }
+                else if (d > 0f) { scrollAcc = scrollAcc.coerceAtLeast(0f) + d; if (scrollAcc > dp(40)) headerHidden = true }
+                else if (d < 0f) { scrollAcc = scrollAcc.coerceAtMost(0f) + d; if (scrollAcc < -dp(24)) headerHidden = false }
             }
         }
         try {
@@ -463,7 +487,7 @@ class BrowserController(private val act: Activity) {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 t.pageUrl = url ?: ""
-                if (t === tab) headerOff = 0f
+                if (t === tab) headerHidden = false
                 synchronized(t.hits) { t.hits.clear() }
                 if ((!editing || t !== tab) && t.pageUrl != "about:blank") t.urlText = t.pageUrl
                 t.count = 0
@@ -590,7 +614,7 @@ class BrowserController(private val act: Activity) {
         t.thumb = null
         t.restoreUrl = null
         try { thumbFile(t.id).delete() } catch (_: Throwable) {}
-        headerOff = 0f
+        headerHidden = false
         saveTabs()
     }
 
@@ -620,8 +644,16 @@ class BrowserController(private val act: Activity) {
         editing = false
         tabs.add(BTab(nextTabId++))
         curIdx = tabs.size - 1
-        headerOff = 0f
+        headerHidden = false
         saveTabs()
+    }
+
+    // سحب على مستطيل الرابط: +1 = النافذة الأعلى، -1 = الأدنى. يرجّع false لو ما في نافذة بهذا الاتجاه
+    fun stepTab(dir: Int): Boolean {
+        val n = curIdx + dir
+        if (n !in tabs.indices) return false
+        switchTo(n)
+        return true
     }
 
     fun switchTo(i: Int) {
@@ -631,7 +663,7 @@ class BrowserController(private val act: Activity) {
         sheet?.dismiss()
         editing = false
         curIdx = i
-        headerOff = 0f
+        headerHidden = false
         tab.web?.onResume()
         startScan()
         saveTabs()
@@ -653,7 +685,7 @@ class BrowserController(private val act: Activity) {
         if (wasCur) curIdx = i.coerceAtMost(tabs.size - 1)
         else if (i < curIdx) curIdx -= 1
         editing = false
-        headerOff = 0f
+        headerHidden = false
         startScan()
         saveTabs()
     }

@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.geometry.Offset
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -194,11 +195,14 @@ private fun DlRow(
     LaunchedEffect(d.id, d.state) { Downloads.ensureMeta(ctx.applicationContext, d) }
     val converting = d.state == 1 && d.note.isNotEmpty() && (d.pct >= 100 || d.bytes == 0L) && d.note != "جاري الاتصال…"
     var menu by remember { mutableStateOf(false) }
+    // الضغطة الطويلة: قائمة صغيرة تنبثق عند الإصبع (على يساره، أو على يمينه لو الإصبع بأقصى اليسار)
+    val pp = remember { PressPos() }
+    var lp by remember { mutableStateOf<Offset?>(null) }
     val base = Modifier.fillMaxWidth().height(92.dp)
     // الترتيب الفعلي (يسار ← يمين) ثابت مهما كان اتجاه اللغة: صورة، نص، زر
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Row(
-            if (d.state == 2) base.liveGlassLc(18.dp, onPlay) { menu = true } else base.glass(18.dp),
+            if (d.state == 2) base.trackPress(pp).liveGlassLc(18.dp, onPlay) { lp = pp.root() } else base.glass(18.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(Modifier.width(132.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.28f)), contentAlignment = Alignment.Center) {
@@ -265,6 +269,16 @@ private fun DlRow(
                 Box(Modifier.size(44.dp).clickable(onClick = onAction), contentAlignment = Alignment.Center) {
                     Icon(IDlClose, contentDescription = null, tint = pal.textDim, modifier = Modifier.size(20.dp))
                 }
+            }
+        }
+        lp?.let { a ->
+            CompositionLocalProvider(LocalLayoutDirection provides dir) {
+                GlassLongMenu(a, listOf(
+                    LongItem("مشاركة") { onShare() },
+                    LongItem("إعادة التسمية") { onRename() },
+                    LongItem("فتح صفحة الفيديو") { onOpenPage() },
+                    LongItem("إزالة من القائمة", danger = true) { onRemove() }
+                ), onDismiss = { lp = null })
             }
         }
     }
