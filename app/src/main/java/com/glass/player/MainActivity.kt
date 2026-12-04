@@ -276,6 +276,13 @@ class MainActivity : ComponentActivity() {
             i.removeExtra("open_player")
             openReq.value = openReq.value + 1
         }
+        // رابط مشارَك من كروم أو أي تطبيق: يفتح بتبويب المتصفح داخل التطبيق
+        if (i?.action == android.content.Intent.ACTION_SEND && i.type?.startsWith("text/") == true) {
+            val raw = i.getStringExtra(android.content.Intent.EXTRA_TEXT) ?: ""
+            val u = Regex("https?://\\S+").find(raw)?.value ?: raw.trim()
+            if (u.isNotEmpty()) BrowserBridge.openUrl.value = u
+            i.action = null
+        }
         // فتح فيديو من تطبيق ثاني (مدير الملفات، المعرض، متصفح...)
         if (i?.action == android.content.Intent.ACTION_VIEW && i.data != null) {
             extUri.value = i.data
@@ -1755,6 +1762,17 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     val ctx = LocalContext.current
     val act = ctx as Activity
     val store = remember { Store(ctx) }
+    // المتصفح الداخلي: نسخة وحدة تعيش مع التطبيق وتنعرض داخل تبويب "المتصفح"
+    val br = remember { BrowserController(act) }
+    DisposableEffect(Unit) {
+        val lo = (act as androidx.activity.ComponentActivity).lifecycle
+        val ob = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) br.onResume()
+            else if (e == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) br.onPause()
+        }
+        lo.addObserver(ob)
+        onDispose { lo.removeObserver(ob); br.destroy() }
+    }
     var folders by remember { mutableStateOf(listOf<String>()) }
     // التبويبات: "" = كل الفيديوهات، وبعدها مجلد مجلد
     val lists = remember(folders) { listOf(BR_KEY, DL_KEY, "") + folders }
@@ -2019,8 +2037,9 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         if (closing) return
         // فيديو جاي من المتصفح الداخلي: نمرر هيدراته للمشغّل، ولما نقفله نرجع للمتصفح
         WebHeaders.active = BrowserBridge.pending
-        BrowserBridge.back = BrowserBridge.pending
+        BrowserBridge.back = BrowserBridge.pending && !BrowserBridge.inApp
         BrowserBridge.pending = false
+        BrowserBridge.inApp = false
         error = null; qSel = null; vh = 0; ui = true; zoom = 1f; panX = 0f; panY = 0f; speed = 1f
         arForced = false
         store.bumpCount(c.url)
@@ -2168,6 +2187,21 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         val u = pendingOpen
         if (u != null && player != null) { start(Channel(displayName(ctx, u), u.toString())); pendingOpen = null }
     }
+    // فيديو اختاره المستخدم من المتصفح الداخلي: يشتغل بنفس المشغّل بدون شاشة ثانية
+    SideEffect {
+        br.onPlay = { u, t -> start(Channel(t ?: u.substringBefore('?').substringAfterLast('/').ifEmpty { "فيديو" }, u)) }
+    }
+    // رابط مشارَك من كروم أو غيره، أو زر "المتصفح" بنافذة الرابط: نفتحه بتبويب المتصفح
+    val openUrlReq = BrowserBridge.openUrl.value
+    LaunchedEffect(openUrlReq) {
+        if (openUrlReq != null) {
+            BrowserBridge.openUrl.value = null
+            tab = 0
+            br.open(openUrlReq)
+        }
+    }
+    BackHandler(br.fullscreen) { br.exitFullscreen() }
+    BackHandler(cur == null && !br.fullscreen && !br.home && pager.currentPage == 0) { br.goBack() }
     LaunchedEffect(cur) { trace("cur changed -> ${cur?.name} reveal=${reveal.value}") }
     LaunchedEffect(inPip) { trace("inPip=$inPip") }
 
@@ -2257,6 +2291,8 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                             // وأي سحب مائل (حتى لو مال الإصبع) يعتبر تمرير عمودي للقائمة
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                // صفحة المتصفح: السحب الأفقي للموقع نفسه، والتنقل منها يكون من الشرائح فوق
+                                if (pager.currentPage == 0 && !pager.isScrollInProgress) return@awaitEachGesture
                                 // لو الصفحة تكمل انزلاقها من سحبة سابقة نمسكها بإصبعنا، وغير كذا (ضغط شريحة) نتجاهل
                                 var caught = false
                                 if (pager.isScrollInProgress) {
@@ -2300,7 +2336,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                         val isFavPage = false
                         val listName = lists.getOrNull(page) ?: ""
                         if (listName == BR_KEY) {
-                            BrowserPage(hh)
+                            BrowserPage(hh, br)
                             return@HorizontalPager
                         }
                         if (listName == DL_KEY) {
@@ -3089,7 +3125,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                 TextButton(onClick = {
                     val u = url.trim()
                     showAdd = false
-                    ctx.startActivity(android.content.Intent(ctx, BrowserActivity::class.java).apply { if (u.isNotEmpty()) putExtra("url", u) })
+                    BrowserBridge.openUrl.value = u.ifEmpty { "https://www.google.com" }
                 }) { Text("المتصفح") }
                 TextButton(onClick = { showAdd = false }) { Text("إلغاء") }
             }

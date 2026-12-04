@@ -1,9 +1,10 @@
 package com.glass.player
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.Dialog
 import android.content.Context
-import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -11,7 +12,6 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -21,31 +21,36 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.Window
 import android.view.WindowInsets
-import android.view.inputmethod.EditorInfo
+import android.view.WindowInsetsController
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.ComponentActivity
-import androidx.activity.OnBackPressedCallback
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 
-// هيدرز المتصفح اللي نمررها للمشغّل والتنزيل (Referer + Origin + الكوكيز) عشان الروابط المحمية تشتغل
+// هيدرز المتصفح اللي نمررها للمشغّل والتنزيل (Referer + Origin + الكوكيز + نفس هوية المتصفح) عشان الروابط المحمية تشتغل
 object WebHeaders {
-    const val UA = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36"
+    // نفس هوية متصفح الجهاز الحقيقية (تتحدّث أول ما ينفتح المتصفح)، وهذي قيمة احتياطية
+    @Volatile var UA = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36"
     @Volatile var active = false
     @Volatile var referer = ""
 
@@ -70,15 +75,18 @@ object WebHeaders {
     // يُستدعى من المشغّل والتنزيل لكل طلب: بس لما الفيديو جاي من المتصفح
     fun forUrl(url: String): Map<String, String>? {
         if (!active || !(url.startsWith("http://") || url.startsWith("https://"))) return null
-        return build(url, referer).takeIf { it.isNotEmpty() }
+        return build(url, referer, true).takeIf { it.isNotEmpty() }
     }
 }
 
 // جسر بين المتصفح والمشغّل (نفس العملية)
 object BrowserBridge {
     @Volatile var pending = false    // المتصفح فتح فيديو الحين
+    @Volatile var inApp = false      // الفيديو انفتح من تبويب المتصفح داخل التطبيق (ما نحتاج نرجع لتطبيق ثاني)
     @Volatile var back = false       // لما يقفل المشغّل نرجع للمتصفح
     @Volatile var title: String? = null
+    // رابط جاي من مشاركة (كروم أو غيره): التطبيق يفتحه بتبويب المتصفح
+    val openUrl = mutableStateOf<String?>(null)
 }
 
 class VideoHit(val url: String, @Volatile var kind: String) {
@@ -90,6 +98,8 @@ class VideoHit(val url: String, @Volatile var kind: String) {
     @Volatile var master = false
     @Volatile var media = false
     @Volatile var live = false
+    @Volatile var strict = false      // لقطة بدون امتداد (من نوع المحتوى): نتأكد إنها فيديو كامل مو مقطع صغير
+    @Volatile var ref = ""            // الصفحة/الإطار اللي طلع منه الفيديو (Referer الصحيح)
     @Volatile var thumb: Bitmap? = null
 
     // 0 = عادي، 1 = قصير (غالباً إعلان)، 2 = إعلان محتمل من الرابط
@@ -102,19 +112,57 @@ private class MaxHeightScroll(ctx: Context, private val maxH: Int) : ScrollView(
     }
 }
 
-class BrowserActivity : ComponentActivity() {
-    private lateinit var web: WebView
-    private lateinit var urlBar: EditText
-    private lateinit var progress: ProgressBar
-    private lateinit var fab: TextView
+// سكربت يندحش بكل صفحة وكل إطار (iframe) قبل ما تشتغل أي سكربتات الموقع:
+// 1) يخلي المتصفح يبان مثل كروم (window.chrome) 2) يلقط الفيديوهات لحظة طلبها (fetch/XHR/عناصر video) 3) يقرأ روابط الفيديو من كود الصفحة قبل التشغيل
+private val HOOK_JS = """
+(function(){
+if(window.__gp)return;window.__gp=1;
+try{if(!window.chrome){window.chrome={runtime:{},app:{isInstalled:false},csi:function(){return{}},loadTimes:function(){return{}}};}}catch(e){}
+function abs(u){try{return new URL(String(u),location.href).href}catch(e){return ''}}
+function rep(u,ct,d){try{if(!u||!window.GP)return;u=abs(u);if(u.indexOf('http')!==0)return;window.GP.hit(u,ct||'',location.href,(d>0&&isFinite(d))?d:-1);}catch(e){}}
+var SEG=/\.(m4s|ts|aac|cmfv|cmfa|vtt|srt)(\?|#|${'$'})|seg|frag|chunk/i;
+function chk(u,ct){try{if(!u||!ct)return;ct=String(ct).toLowerCase();u=String(u);
+if(/mpegurl|dash\+xml/.test(ct)){rep(u,ct,-1);return;}
+if(ct.indexOf('video/')===0&&ct.indexOf('mp2t')<0&&!SEG.test(u))rep(u,ct,-1);}catch(e){}}
+try{var of=window.fetch;if(of){window.fetch=function(){var a=arguments,u=a[0]&&a[0].url?a[0].url:a[0];var p=of.apply(this,a);try{p.then(function(r){try{chk(r.url||u,r.headers.get('content-type'))}catch(e){}},function(){})}catch(e){}return p;};}}catch(e){}
+try{var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var x=this;x.__gu=u;try{x.addEventListener('readystatechange',function(){try{if(x.readyState===2)chk(x.responseURL||x.__gu,x.getResponseHeader('content-type'))}catch(e){}})}catch(e){}return xo.apply(this,arguments);};}catch(e){}
+try{var ds=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'src');if(ds&&ds.set){Object.defineProperty(HTMLMediaElement.prototype,'src',{get:ds.get,set:function(v){try{rep(v,'',-1)}catch(e){}return ds.set.call(this,v)},configurable:true,enumerable:ds.enumerable});}}catch(e){}
+['loadstart','loadedmetadata','durationchange','play','playing'].forEach(function(n){document.addEventListener(n,function(e){try{var v=e.target;if(v&&v.tagName==='VIDEO')rep(v.currentSrc||v.src,'',v.duration)}catch(x){}},true)});
+function scan(){try{document.querySelectorAll('video').forEach(function(v){rep(v.currentSrc||v.src,'',v.duration);v.querySelectorAll('source').forEach(function(s){rep(s.src,'',v.duration)})})}catch(e){}}
+var RX=/https?:\/\/[^"'\s<>\\()]+?\.(?:m3u8|mpd|mp4|webm|m4v|mkv|mov|flv)(?:\?[^"'\s<>\\()]*)?/gi;
+function html(){try{var t=document.documentElement.innerHTML;if(!t||t.length>3000000)return;t=t.replace(/\\\//g,'/').replace(/&amp;/g,'&');var m=t.match(RX);if(!m)return;var s={},n=0;for(var i=0;i<m.length&&n<15;i++){if(!s[m[i]]){s[m[i]]=1;n++;rep(m[i],'',-1)}}}catch(e){}}
+document.addEventListener('DOMContentLoaded',function(){scan();html();try{new MutationObserver(function(){if(!window.__gpT){window.__gpT=setTimeout(function(){window.__gpT=0;scan()},150)}}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']})}catch(e){}});
+window.addEventListener('load',function(){scan();html()});
+setInterval(scan,1200);
+})();
+"""
+
+// المتصفح الداخلي: يعيش داخل تبويب "المتصفح" في التطبيق (مو شاشة منفصلة) ويلقط الفيديوهات من الصفحة
+class BrowserController(private val act: Activity) {
     private val handler = Handler(Looper.getMainLooper())
-    private val pool = Executors.newFixedThreadPool(3)
+    private val pool = Executors.newFixedThreadPool(6)
     private val hits = LinkedHashMap<String, VideoHit>()
     @Volatile private var pageUrl = ""
     private var sheet: Dialog? = null
     private var sheetList: LinearLayout? = null
     private var sheetTitle: TextView? = null
-    private var resumed = false
+    private var resumed = true
+    private var clearPending = false
+    private var hookFallback = false
+    private var customView: View? = null
+    private var customCb: WebChromeClient.CustomViewCallback? = null
+
+    // حالات تقرأها الواجهة (كومبوز)
+    var home by mutableStateOf(true)
+    var count by mutableIntStateOf(0)
+    var progress by mutableIntStateOf(0)
+    var canBack by mutableStateOf(false)
+    var urlText by mutableStateOf("")
+    var fullscreen by mutableStateOf(false)
+    @Volatile var editing = false
+
+    // يشغّل فيديو بالمشغّل الداخلي: (الرابط، عنوان الصفحة)
+    var onPlay: ((String, String?) -> Unit)? = null
 
     private val adWords = listOf(
         "doubleclick", "googlesyndication", "googleadservices", "imasdk", "adservice", "adsystem", "adserver",
@@ -122,109 +170,49 @@ class BrowserActivity : ComponentActivity() {
         "advert", "/vast", "vast.xml", "/promo/"
     )
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun dp(v: Int) = (v * act.resources.displayMetrics.density).toInt()
 
     private fun bg(color: Int, r: Float, stroke: Int = 0): GradientDrawable = GradientDrawable().apply {
         setColor(color); cornerRadius = r
         if (stroke != 0) setStroke(dp(1), stroke)
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-
-        // شريط العنوان
-        val close = TextView(this).apply {
-            text = "✕"; setTextColor(Color.WHITE); textSize = 18f; gravity = Gravity.CENTER
-            setOnClickListener { finish() }
-        }
-        urlBar = EditText(this).apply {
-            setSingleLine(true)
-            setTextColor(Color.WHITE); setHintTextColor(0x88FFFFFF.toInt()); hint = "ابحث أو ادخل رابط"
-            textSize = 14f
-            background = bg(0x22FFFFFF, dp(20).toFloat(), 0x33FFFFFF)
-            setPadding(dp(14), 0, dp(14), 0)
-            textDirection = View.TEXT_DIRECTION_LTR
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
-            imeOptions = EditorInfo.IME_ACTION_GO
-            setOnEditorActionListener { v, _, _ -> go(v.text.toString()); v.clearFocus(); true }
-        }
-        val reload = TextView(this).apply {
-            text = "⟳"; setTextColor(Color.WHITE); textSize = 20f; gravity = Gravity.CENTER
-            setOnClickListener { web.reload() }
-        }
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0xFF14161D.toInt())
-            setPadding(dp(4), dp(6), dp(4), dp(6))
-            addView(close, LinearLayout.LayoutParams(dp(44), dp(40)))
-            addView(urlBar, LinearLayout.LayoutParams(0, dp(40), 1f))
-            addView(reload, LinearLayout.LayoutParams(dp(44), dp(40)))
-        }
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100; visibility = View.GONE
-        }
-
-        web = WebView(this)
-        setupWeb()
-
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(bar, LinearLayout.LayoutParams(-1, -2))
-            addView(progress, LinearLayout.LayoutParams(-1, dp(3)))
-            addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
-        }
-
-        // زر الفيديوهات العائم
-        fab = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 15f; typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setPadding(dp(20), dp(12), dp(20), dp(12))
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xEE3A3F5C.toInt(), 0xEE1B1E2E.toInt())).apply {
-                cornerRadius = dp(28).toFloat(); setStroke(dp(1), 0x88FFFFFF.toInt())
-            }
-            elevation = dp(8).toFloat()
-            setOnClickListener { onFab() }
-        }
-        val fl = FrameLayout(this).apply {
-            setBackgroundColor(0xFF0A0B10.toInt())
-            addView(col, FrameLayout.LayoutParams(-1, -1))
-            addView(fab, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
-                setMargins(dp(16), dp(16), dp(16), dp(24))
-            })
-            setOnApplyWindowInsetsListener { v, i ->
-                val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-                v.setPadding(b.left, b.top, b.right, b.bottom)
-                WindowInsets.CONSUMED
-            }
-        }
-        setContentView(fl)
-        refreshFab()
-
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { if (web.canGoBack()) web.goBack() else finish() }
-        })
-
-        handleIntent(intent)
-    }
+    private val webLazy = lazy { createWeb() }
+    val web: WebView get() = webLazy.value
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWeb() {
-        val s = web.settings
+    private fun createWeb(): WebView {
+        val w = WebView(act)
+        w.setBackgroundColor(Color.BLACK)
+        val s = w.settings
         s.javaScriptEnabled = true
         s.domStorageEnabled = true
-        s.mediaPlaybackRequiresUserGesture = true
+        s.mediaPlaybackRequiresUserGesture = false
         s.useWideViewPort = true
         s.loadWithOverviewMode = true
         s.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         s.setSupportMultipleWindows(true)
         s.javaScriptCanOpenWindowsAutomatically = false
-        s.userAgentString = WebHeaders.UA
+        // هوية كروم الحقيقية بإصدار الجهاز نفسه (بدون wv وبدون Version/4.0) بدل رقم قديم ثابت
+        val def = try { WebSettings.getDefaultUserAgent(act) } catch (_: Throwable) { WebHeaders.UA }
+        val ua = def.replace("; wv", "").replace(" Version/4.0", "")
+        s.userAgentString = ua
+        WebHeaders.UA = ua
+        // المتصفح المضمّن يرسل هيدر X-Requested-With باسم التطبيق، وكثير مواقع تمنع الفيديو بسببه (كروم ما يرسله): نشيله
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST))
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, emptySet())
+        } catch (_: Throwable) {}
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
+        w.addJavascriptInterface(Js(), "GP")
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
+                WebViewCompat.addDocumentStartJavaScript(w, HOOK_JS, setOf("*"))
+            else hookFallback = true
+        } catch (_: Throwable) { hookFallback = true }
 
-        web.webViewClient = object : WebViewClient() {
+        w.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url.toString()
                 return !(u.startsWith("http://") || u.startsWith("https://"))
@@ -233,62 +221,117 @@ class BrowserActivity : ComponentActivity() {
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 pageUrl = url ?: ""
                 synchronized(hits) { hits.clear() }
-                if (!urlBar.hasFocus()) urlBar.setText(pageUrl)
-                refreshFab()
+                if (!editing && pageUrl != "about:blank") urlText = pageUrl
+                count = 0
+                if (hookFallback) view.evaluateJavascript(HOOK_JS, null)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                if (!urlBar.hasFocus()) urlBar.setText(url ?: "")
-                BrowserHistory.add(applicationContext, view.title, url)
+                if (url == "about:blank") {
+                    if (clearPending) { clearPending = false; view.clearHistory(); updateBack() }
+                    return
+                }
+                if (!editing) urlText = url ?: ""
+                BrowserHistory.add(act.applicationContext, view.title, url)
                 scan()
+                updateBack()
             }
 
-            // كل طلب تسويه الصفحة (فيديو، m3u8، ...) يمر من هنا
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { updateBack() }
+
+            // كل طلب تسويه الصفحة (فيديو، m3u8، ...) يمر من هنا، حتى طلبات الإطارات
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val u = request.url.toString()
-                if (classify(u) != null) addHit(u, -1L, false)
+                if (classify(u) != null) addHit(u, -1L, false, "", request.requestHeaders?.get("Referer") ?: "")
                 return null
             }
-        }
-        web.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView, p: Int) {
-                progress.progress = p
-                progress.visibility = if (p in 1..99) View.VISIBLE else View.GONE
+
+            override fun onLoadResource(view: WebView, url: String?) {
+                if (url != null && classify(url) != null) addHit(url, -1L, false)
             }
+        }
+        w.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, p: Int) { progress = p }
             // نمنع النوافذ المنبثقة (الإعلانات)
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean = false
+
+            // زر ملء الشاشة داخل مشغّلات المواقع
+            override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
+                if (customView != null) { callback.onCustomViewHidden(); return }
+                customView = view; customCb = callback
+                view.setBackgroundColor(Color.BLACK)
+                (act.window.decorView as ViewGroup).addView(view, FrameLayout.LayoutParams(-1, -1))
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                act.window.insetsController?.let {
+                    it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    it.hide(WindowInsets.Type.systemBars())
+                }
+                fullscreen = true
+            }
+
+            override fun onHideCustomView() { exitFullscreen() }
         }
+        return w
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleIntent(intent)
+    fun exitFullscreen() {
+        val v = customView ?: return
+        customView = null
+        (v.parent as? ViewGroup)?.removeView(v)
+        try { customCb?.onCustomViewHidden() } catch (_: Throwable) {}
+        customCb = null
+        act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        act.window.insetsController?.show(WindowInsets.Type.systemBars())
+        fullscreen = false
     }
 
-    // رابط مشارَك من كروم (أو أي تطبيق)
-    private fun handleIntent(i: Intent?) {
-        val raw = when (i?.action) {
-            Intent.ACTION_SEND -> i?.getStringExtra(Intent.EXTRA_TEXT)
-            Intent.ACTION_VIEW -> i?.dataString
-            else -> i?.getStringExtra("url")
-        } ?: return
-        val u = Regex("https?://\\S+").find(raw)?.value ?: raw.trim()
-        if (u.isNotEmpty()) go(u)
+    private fun updateBack() {
+        try {
+            val l = web.copyBackForwardList()
+            canBack = l.currentIndex > 0 && l.getItemAtIndex(l.currentIndex - 1)?.url != "about:blank"
+        } catch (_: Throwable) { canBack = false }
     }
 
-    private fun go(input: String) {
+    // ---------- تنقل ----------
+
+    fun open(input: String) {
         val t = input.trim()
-        if (t.isEmpty()) return
         val u = when {
+            t.isEmpty() -> "https://www.google.com"
             t.startsWith("http://") || t.startsWith("https://") -> t
             !t.contains(' ') && t.contains('.') -> "https://$t"
             else -> "https://www.google.com/search?q=" + Uri.encode(t)
         }
+        home = false
+        urlText = u
         web.loadUrl(u)
+        startScan()
+    }
+
+    fun reload() { if (webLazy.isInitialized()) web.reload() }
+
+    fun goBack() { if (canBack) web.goBack() else goHome() }
+
+    fun goHome() {
+        pauseWeb()
+        home = true
+        count = 0
+        synchronized(hits) { hits.clear() }
+        sheet?.dismiss()
+        if (webLazy.isInitialized()) { clearPending = true; web.loadUrl("about:blank") }
+        canBack = false
+        urlText = ""
     }
 
     // ---------- اللقط ----------
+
+    private inner class Js {
+        @JavascriptInterface
+        fun hit(url: String?, ct: String?, ref: String?, dur: Double) {
+            if (url.isNullOrEmpty()) return
+            addHit(url, if (dur > 0) (dur * 1000).toLong() else -1L, true, ct ?: "", ref ?: "")
+        }
+    }
 
     private fun classify(url: String): String? {
         val low = url.lowercase()
@@ -313,18 +356,34 @@ class BrowserActivity : ComponentActivity() {
         return adWords.any { low.contains(it) }
     }
 
-    private fun addHit(url: String, durMs: Long, fromDom: Boolean) {
-        val kind = classify(url) ?: (if (fromDom) "VIDEO" else return)
+    private fun addHit(url: String, durMs: Long, fromDom: Boolean, ct: String = "", ref: String = "") {
+        val low = ct.lowercase()
+        val byExt = classify(url)
+        val kind = byExt ?: when {
+            low.contains("mpegurl") -> "HLS"
+            low.contains("dash+xml") -> "DASH"
+            low.startsWith("video/") -> "VIDEO"
+            fromDom -> "VIDEO"
+            else -> return
+        }
         var created = false
         val hit = synchronized(hits) {
             val e = hits[url]
             if (e != null) e
-            else if (hits.size >= 60) return
-            else { created = true; VideoHit(url, kind).also { hits[url] = it } }
+            else if (hits.size >= 80) return
+            else {
+                created = true
+                VideoHit(url, kind).also {
+                    it.ref = ref.ifBlank { pageUrl }
+                    it.strict = byExt == null && low.startsWith("video/")
+                    hits[url] = it
+                }
+            }
         }
         if (durMs > 0 && hit.durMs < 0) hit.durMs = durMs
         if (created) {
             hit.ad = isAdUrl(url)
+            uiRefresh()
             pool.execute { probe(hit) }
         } else uiRefresh()
     }
@@ -336,14 +395,20 @@ class BrowserActivity : ComponentActivity() {
 
     private val scanLoop = object : Runnable {
         override fun run() {
-            if (!resumed) return
+            if (!resumed || home || !webLazy.isInitialized()) return
             scan()
-            handler.postDelayed(this, 2500)
+            handler.postDelayed(this, 1200)
         }
+    }
+
+    private fun startScan() {
+        handler.removeCallbacks(scanLoop)
+        handler.postDelayed(scanLoop, 600)
     }
 
     // نقرأ عناصر <video> بالصفحة (المدة تفيد نكشف الإعلانات)
     private fun scan() {
+        if (!webLazy.isInitialized() || home) return
         web.evaluateJavascript(scanJs) { res ->
             try {
                 val s = org.json.JSONTokener(res).nextValue() as? String
@@ -359,13 +424,14 @@ class BrowserActivity : ComponentActivity() {
         }
     }
 
-    private fun pauseWeb() {
+    fun pauseWeb() {
+        if (!webLazy.isInitialized()) return
         web.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(v){try{v.pause()}catch(e){}})", null)
     }
 
     // ---------- فحص الرابط (حجم، مدة، صورة مصغّرة) ----------
 
-    private fun conn(url: String, range: String? = null): HttpURLConnection {
+    private fun conn(url: String, ref: String, range: String? = null): HttpURLConnection {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 8000
         c.readTimeout = 8000
@@ -373,7 +439,7 @@ class BrowserActivity : ComponentActivity() {
         c.setRequestProperty("User-Agent", WebHeaders.UA)
         c.setRequestProperty("Accept", "*/*")
         c.setRequestProperty("Accept-Encoding", "identity")
-        for ((k, v) in WebHeaders.build(url, pageUrl)) c.setRequestProperty(k, v)
+        for ((k, v) in WebHeaders.build(url, ref)) c.setRequestProperty(k, v)
         if (range != null) c.setRequestProperty("Range", range)
         return c
     }
@@ -390,7 +456,7 @@ class BrowserActivity : ComponentActivity() {
     }
 
     private fun probeFile(h: VideoHit) {
-        val c = conn(h.url, "bytes=0-0")
+        val c = conn(h.url, h.ref, "bytes=0-0")
         try {
             val code = c.responseCode
             if (code !in 200..299) { h.ok = false; return }
@@ -402,7 +468,9 @@ class BrowserActivity : ComponentActivity() {
             if (ct.startsWith("text/") || ct.startsWith("image/") || ct.contains("json") || ct.contains("html")) { h.ok = false; return }
             if (h.kind == "VIDEO" && !(ct.startsWith("video/") || ct.contains("octet") || ct.contains("mp4"))) { h.ok = false; return }
             if (total in 0..20_000L) { h.ok = false; return }
+            if (h.strict && total in 0..300_000L) { h.ok = false; return }
         } finally { c.disconnect() }
+        uiRefresh()   // الحجم يظهر فوراً، والصورة تلحق بعدين
         meta(h)
     }
 
@@ -413,7 +481,7 @@ class BrowserActivity : ComponentActivity() {
         val t = Thread {
             val r = MediaMetadataRetriever()
             try {
-                r.setDataSource(h.url, WebHeaders.build(h.url, pageUrl, true))
+                r.setDataSource(h.url, WebHeaders.build(h.url, h.ref, true))
                 dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: -1L
                 val at = if (dur > 8000L) 3_000_000L else if (dur > 0L) dur * 250L else 0L
                 bmp = r.getScaledFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 256, 144)
@@ -422,13 +490,13 @@ class BrowserActivity : ComponentActivity() {
         }
         t.isDaemon = true
         t.start()
-        t.join(10_000)
+        t.join(7_000)
         if (dur > 0L && h.durMs < 0L) h.durMs = dur
         h.thumb = bmp
     }
 
-    private fun fetchText(url: String, max: Int): String? {
-        val c = conn(url)
+    private fun fetchText(url: String, ref: String, max: Int): String? {
+        val c = conn(url, ref)
         try {
             if (c.responseCode !in 200..299) return null
             val buf = ByteArray(max)
@@ -451,15 +519,16 @@ class BrowserActivity : ComponentActivity() {
     }
 
     private fun probeHls(h: VideoHit) {
-        val text = fetchText(h.url, 600_000)
+        val text = fetchText(h.url, h.ref, 600_000)
         if (text == null || !text.trimStart().startsWith("#EXTM3U")) { h.ok = false; return }
         if (text.contains("#EXT-X-STREAM-INF")) {
             h.master = true
             h.res = Regex("RESOLUTION=\\d+x(\\d+)").findAll(text).mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull() ?: 0
+            uiRefresh()
             val v = text.lines().firstOrNull { it.isNotBlank() && !it.startsWith("#") }?.trim()
             if (v != null) {
                 try {
-                    val vt = fetchText(URL(URL(h.url), v).toString(), 600_000)
+                    val vt = fetchText(URL(URL(h.url), v).toString(), h.ref, 600_000)
                     if (vt != null && vt.contains("#EXT-X-ENDLIST")) {
                         val d = sumDur(vt)
                         if (d > 0L) h.durMs = d
@@ -487,24 +556,18 @@ class BrowserActivity : ComponentActivity() {
 
     private fun uiRefresh() {
         handler.removeCallbacks(refreshRun)
-        handler.postDelayed(refreshRun, 250)
+        handler.postDelayed(refreshRun, 120)
     }
 
     private val refreshRun = Runnable {
-        refreshFab()
+        count = visible().count { it.rank() < 2 }
         if (sheet?.isShowing == true) buildRows()
     }
 
-    private fun refreshFab() {
-        val n = visible().count { it.rank() < 2 }
-        fab.text = if (n > 0) "▶  الفيديوهات · $n" else "▶  ما لقطت فيديو"
-        fab.alpha = if (n > 0) 1f else 0.7f
-    }
-
-    private fun onFab() {
+    fun onFab() {
         val v = visible()
         if (v.isEmpty()) {
-            Toast.makeText(this, "ما لقطت فيديو بعد، شغّل الفيديو داخل الصفحة وجرّب", Toast.LENGTH_SHORT).show()
+            Toast.makeText(act, "ما لقطت فيديو بعد، شغّل الفيديو داخل الصفحة وجرّب", Toast.LENGTH_SHORT).show()
             return
         }
         pauseWeb()
@@ -512,17 +575,17 @@ class BrowserActivity : ComponentActivity() {
     }
 
     private fun showSheet() {
-        val d = Dialog(this)
+        val d = Dialog(act)
         d.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        val title = TextView(this).apply {
+        val title = TextView(act).apply {
             setTextColor(Color.WHITE); textSize = 17f; typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(4), dp(4), dp(4), dp(12))
         }
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val maxH = (resources.displayMetrics.heightPixels * 0.62f).toInt()
-        val sv = MaxHeightScroll(this, maxH).apply { addView(list, ViewGroup.LayoutParams(-1, -2)) }
+        val list = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        val maxH = (act.resources.displayMetrics.heightPixels * 0.62f).toInt()
+        val sv = MaxHeightScroll(act, maxH).apply { addView(list, ViewGroup.LayoutParams(-1, -2)) }
         val r = dp(26).toFloat()
-        val root = LinearLayout(this).apply {
+        val root = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(0xFA181A24.toInt()); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
@@ -553,8 +616,10 @@ class BrowserActivity : ComponentActivity() {
         for (h in v) list.addView(row(h))
     }
 
+    private fun pageTitle(): String = (web.title ?: "").replace(Regex("[\\t\\r\\n]+"), " ").trim()
+
     private fun row(h: VideoHit): View {
-        val thumb = ImageView(this).apply {
+        val thumb = ImageView(act).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = bg(0xFF262A3A.toInt(), dp(12).toFloat())
             clipToOutline = true
@@ -562,7 +627,7 @@ class BrowserActivity : ComponentActivity() {
             h.thumb?.let { setImageBitmap(it) }
         }
         val name = try { Uri.decode(Uri.parse(h.url).lastPathSegment ?: "") } catch (_: Throwable) { "" }
-        val t1 = TextView(this).apply {
+        val t1 = TextView(act).apply {
             text = name.ifEmpty { hostOf(h.url) }
             setTextColor(Color.WHITE); textSize = 14f; maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE
             textDirection = View.TEXT_DIRECTION_LTR
@@ -573,31 +638,31 @@ class BrowserActivity : ComponentActivity() {
         if (h.live) info += "بث مباشر"
         if (h.durMs > 0) info += fmtDur(h.durMs)
         if (h.size > 0) info += fmtSize(h.size)
-        val t2 = TextView(this).apply {
+        val t2 = TextView(act).apply {
             text = info.joinToString(" • "); setTextColor(0xAAFFFFFF.toInt()); textSize = 12f
             textDirection = View.TEXT_DIRECTION_LTR
         }
-        val t3 = TextView(this).apply {
+        val t3 = TextView(act).apply {
             val tag = when (h.rank()) { 2 -> "إعلان محتمل"; 1 -> "مقطع قصير — احتمال يكون إعلان"; else -> "" }
             text = tag; setTextColor(0xFFFFB454.toInt()); textSize = 11f
             visibility = if (tag.isEmpty()) View.GONE else View.VISIBLE
         }
-        val col = LinearLayout(this).apply {
+        val col = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(8), 0)
             addView(t1); addView(t2); addView(t3)
         }
-        val dl = TextView(this).apply {
+        val dl = TextView(act).apply {
             text = "↓"; setTextColor(Color.WHITE); textSize = 20f; gravity = Gravity.CENTER
             background = bg(0x22FFFFFF, dp(20).toFloat())
             setOnClickListener {
-                WebHeaders.use(pageUrl)
-                val nm = (web.title ?: "").replace(Regex("[\\t\\r\\n]+"), " ").trim().ifEmpty { name.substringBeforeLast('.').ifEmpty { "فيديو" } }
-                DownloadService.enqueue(this@BrowserActivity, nm, h.url)
-                Toast.makeText(this@BrowserActivity, "بدأ التنزيل، تابعه من تبويب التنزيلات", Toast.LENGTH_SHORT).show()
+                WebHeaders.use(h.ref.ifBlank { pageUrl })
+                val nm = pageTitle().ifEmpty { name.substringBeforeLast('.').ifEmpty { "فيديو" } }
+                DownloadService.enqueue(act, nm, h.url)
+                Toast.makeText(act, "بدأ التنزيل، تابعه من تبويب التنزيلات", Toast.LENGTH_SHORT).show()
             }
         }
-        val row = LinearLayout(this).apply {
+        val row = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = bg(0x14FFFFFF, dp(16).toFloat())
@@ -612,35 +677,40 @@ class BrowserActivity : ComponentActivity() {
         return row
     }
 
+    // نشغّل داخل المشغّل نفسه (بدون شاشة ثانية)، ولما نقفله نرجع لنفس مكان المتصفح
     private fun play(h: VideoHit) {
         sheet?.dismiss()
         pauseWeb()
-        WebHeaders.use(pageUrl)
+        WebHeaders.use(h.ref.ifBlank { pageUrl })
         BrowserBridge.pending = true
-        BrowserBridge.title = (web.title ?: "").replace(Regex("[\\t\\r\\n]+"), " ").trim().take(80).ifEmpty { null }
-        startActivity(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(Uri.parse(h.url)))
+        BrowserBridge.inApp = true
+        onPlay?.invoke(h.url, pageTitle().take(80).ifEmpty { null })
     }
 
-    override fun onResume() {
-        super.onResume()
+    // ---------- دورة الحياة ----------
+
+    fun onResume() {
         resumed = true
-        web.onResume()
-        handler.postDelayed(scanLoop, 1500)
+        if (webLazy.isInitialized()) { web.onResume(); startScan() }
     }
 
-    override fun onPause() {
+    fun onPause() {
         resumed = false
         handler.removeCallbacks(scanLoop)
-        web.onPause()
-        super.onPause()
+        if (webLazy.isInitialized()) {
+            pauseWeb()
+            web.onPause()
+            try { CookieManager.getInstance().flush() } catch (_: Throwable) {}
+        }
     }
 
-    override fun onDestroy() {
+    fun destroy() {
         handler.removeCallbacksAndMessages(null)
         sheet?.dismiss()
         pool.shutdownNow()
-        (web.parent as? ViewGroup)?.removeView(web)
-        web.destroy()
-        super.onDestroy()
+        if (webLazy.isInitialized()) {
+            (web.parent as? ViewGroup)?.removeView(web)
+            web.destroy()
+        }
     }
 }
