@@ -39,6 +39,9 @@ import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import java.io.ByteArrayInputStream
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -107,21 +110,6 @@ class VideoHit(val url: String, @Volatile var kind: String) {
 
     // 0 = عادي، 1 = قصير (غالباً إعلان)، 2 = إعلان محتمل من الرابط
     fun rank(): Int = if (ad) 2 else if (durMs in 0..40_000L) 1 else 0
-
-    // الجودة بالارتفاع (1080، 2160...): من الفحص نفسه لو عرفناها، وإلا نخمنها من اسم الرابط (1080p، 4k، 2k). 0 = ما نعرف
-    fun quality(): Int {
-        if (res > 0) return res
-        val path = try { Uri.decode(url).lowercase().substringBefore('#').substringBefore('?') } catch (_: Throwable) { url.lowercase() }
-        if (Regex("(?<![0-9a-z])4k(?![0-9a-z])").containsMatchIn(path)) return 2160
-        if (Regex("(?<![0-9a-z])2k(?![0-9a-z])").containsMatchIn(path)) return 1440
-        val m = Regex("(?<![0-9a-z])(2160|1440|1080|720|480|360|240)p?(?![0-9a-z])").find(path)
-        return m?.groupValues?.get(1)?.toIntOrNull() ?: 0
-    }
-
-    fun qualityLabel(): String {
-        val q = quality()
-        return when { q <= 0 -> ""; q >= 2000 -> "4K"; q >= 1400 -> "2K"; else -> "${q}p" }
-    }
 }
 
 private class MaxHeightScroll(ctx: Context, private val maxH: Int) : ScrollView(ctx) {
@@ -135,6 +123,7 @@ private class MaxHeightScroll(ctx: Context, private val maxH: Int) : ScrollView(
 private val HOOK_JS = """
 (function(){
 if(window.__gp)return;window.__gp=1;
+try{if(window.top===window&&window.GP&&GP.topPad){var tp=GP.topPad();if(tp>0){var st=document.createElement('style');st.id='__gptop';st.textContent='html{padding-top:'+tp+'px!important;box-sizing:border-box!important}';(document.head||document.documentElement).appendChild(st);}}}catch(e){}
 try{if(!window.chrome){window.chrome={runtime:{},app:{isInstalled:false},csi:function(){return{}},loadTimes:function(){return{}}};}}catch(e){}
 function abs(u){try{return new URL(String(u),location.href).href}catch(e){return ''}}
 function rep(u,ct,d){try{if(!u||!window.GP)return;u=abs(u);if(u.indexOf('http')!==0)return;window.GP.hit(u,ct||'',location.href,(d>0&&isFinite(d))?d:-1);}catch(e){}}
@@ -152,44 +141,8 @@ function html(){try{var t=document.documentElement.innerHTML;if(!t||t.length>300
 document.addEventListener('DOMContentLoaded',function(){scan();html();try{new MutationObserver(function(){if(!window.__gpT){window.__gpT=setTimeout(function(){window.__gpT=0;scan()},150)}}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']})}catch(e){}});
 window.addEventListener('load',function(){scan();html()});
 setInterval(scan,1200);
-function pad(){try{if(window!==window.top||!window.GP||!GP.inset)return;var n=GP.inset();if(!n)return;var s=document.getElementById('__gpPad');if(!s){s=document.createElement('style');s.id='__gpPad';(document.head||document.documentElement).appendChild(s);}var k=Math.max(1,window.innerWidth)/Math.max(1,screen.width);s.textContent='html{padding-top:'+Math.round(n*k)+'px!important;box-sizing:border-box!important}';}catch(e){}}
-pad();document.addEventListener('DOMContentLoaded',pad);window.addEventListener('load',pad);window.addEventListener('resize',pad);
-function ab(){try{if(window!==window.top||!window.GP||!GP.adblock||!GP.adblock())return;if(document.getElementById('__gpAd'))return;var s=document.createElement('style');s.id='__gpAd';s.textContent='ins.adsbygoogle,[class~=\"adsbygoogle\"],[id^=\"google_ads\"],[id^=\"div-gpt-ad\"],[class~=\"ad\"],[class~=\"ads\"],[class~=\"ad-banner\"],[class~=\"ad-container\"],[class~=\"ad-slot\"],[class~=\"advert\"],[class~=\"advertisement\"],[class~=\"banner-ad\"],[class~=\"popunder\"],[data-ad-slot],[data-google-query-id],iframe[src*=\"doubleclick\"],iframe[src*=\"googlesyndication\"],iframe[src*=\"exoclick\"],iframe[src*=\"adsterra\"],iframe[src*=\"popads\"]{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;max-height:0!important;overflow:hidden!important}';(document.head||document.documentElement).appendChild(s);window.open=function(){return null};}catch(e){}}
-ab();document.addEventListener('DOMContentLoaded',ab);
 })();
 """
-
-// نفس هزات قوائم التشغيل عند التمرير: بطيء = هزات بطيئة، سريع = هزات سريعة، وهزة عند الوصول لأعلى الصفحة أو أسفلها
-private class WebScrollTicks(private val density: Float) {
-    private var lastMs = 0L
-    private var speed = 0f
-    private var accum = 0f
-    private var lastTickMs = 0L
-
-    @Suppress("DEPRECATION")
-    fun onScroll(w: WebView, y: Int, oldY: Int) {
-        val delta = kotlin.math.abs(y - oldY).toFloat()
-        if (delta == 0f) return
-        val range = (w.contentHeight * w.scale).toInt()
-        if (y <= 0 && oldY > 0) { buzz(w, false, scroll = true); return }
-        if (range > 0 && oldY + w.height < range - 2 && y + w.height >= range - 2) { buzz(w, false, scroll = true); return }
-        val now = android.os.SystemClock.uptimeMillis()
-        if (lastMs == 0L || now - lastMs > 120L) { speed = 0f; accum = 0f }
-        val dt = (now - lastMs).coerceIn(1L, 120L)
-        lastMs = now
-        speed = speed * 0.7f + (delta / dt * 1000f) * 0.3f
-        accum += delta
-        val sDp = speed / density
-        val slow = 60f; val fast = 2400f
-        val frac = if (sDp <= slow) 0f else if (sDp >= fast) 1f
-            else (kotlin.math.ln(sDp / slow) / kotlin.math.ln(fast / slow))
-        val interval = (260.0 * Math.pow(30.0 / 260.0, frac.toDouble())).toLong()
-        if (accum >= 6f * density && now - lastTickMs >= interval) {
-            lastTickMs = now; accum = 0f
-            scrollTick(w)
-        }
-    }
-}
 
 // تبويب واحد بالمتصفح: صفحته (WebView) ولقطاته وحالته الخاصة
 class BTab(val id: Int) {
@@ -203,7 +156,7 @@ class BTab(val id: Int) {
     var canBack by mutableStateOf(false)
     var urlText by mutableStateOf("")
     var title by mutableStateOf("")
-    var thumb by mutableStateOf<Bitmap?>(null)   // صورة مصغّرة للصفحة تظهر في شبكة التبويبات
+    var preview by mutableStateOf<ImageBitmap?>(null)
 }
 
 // المتصفح الداخلي: يعيش داخل تبويب "المتصفح" في التطبيق (مو شاشة منفصلة) ويلقط الفيديوهات من الصفحة
@@ -240,31 +193,15 @@ class BrowserController(private val act: Activity) {
         get() = tab.urlText
         set(v) { tab.urlText = v }
     var fullscreen by mutableStateOf(false)
-    @Volatile var editing = false
-
     private val prefs = act.getSharedPreferences("glass", Context.MODE_PRIVATE)
-
-    // مانع الإعلانات: خيار بأعلى المتصفح (مفعّل افتراضياً)، ويتذكّره التطبيق
-    @Volatile private var adOn = prefs.getBoolean("br_adblock", true)
-    var adblock by mutableStateOf(adOn)
-    fun toggleAdblock() {
-        adOn = !adOn
-        adblock = adOn
-        prefs.edit().putBoolean("br_adblock", adOn).apply()
-        Toast.makeText(act, if (adOn) "مانع الإعلانات: شغّال" else "مانع الإعلانات: مطفأ", Toast.LENGTH_SHORT).show()
-        val t = tab
-        if (!t.home) t.web?.reload()
-    }
-
-    // مكان زر الفيديوهات العائم (إزاحة بالبكسل عن مكانه الافتراضي)، يتحرك بالسحب ويتذكّره التطبيق
-    var fabX by mutableFloatStateOf(prefs.getFloat("br_fab_x", 0f))
-    var fabY by mutableFloatStateOf(prefs.getFloat("br_fab_y", 0f))
-    fun saveFab() { prefs.edit().putFloat("br_fab_x", fabX).putFloat("br_fab_y", fabY).apply() }
-
-    // ارتفاع الجزء العلوي اللي يغطيه الهيدر وشريط العنوان (بوحدة dp): الصفحة تبدأ تحته وتظهر خلفه وقت التمرير
-    @Volatile var topInsetDp = 0
-    var barPx by mutableIntStateOf(0)           // ارتفاع شريط العنوان الزجاجي بالبكسل (يقيسه الشريط نفسه)
-    var showTabs by mutableStateOf(false)       // شبكة التبويبات ظاهرة
+    // حجب الإعلانات (خيار للمستخدم، مفعّل مبدئياً)
+    var adBlock by mutableStateOf(prefs.getBoolean("adblock", true))
+    // مكان زر الفيديوهات العائم (إزاحة عن الزاوية السفلية اليمنى) والمستخدم يقدر يسحبه
+    var fabX by mutableFloatStateOf(prefs.getFloat("fab_x", 0f))
+    var fabY by mutableFloatStateOf(prefs.getFloat("fab_y", 0f))
+    // ارتفاع الهيدر + شريط العنوان بالـ dp: الصفحة تبدأ تحتهم وتظهر خلفهم عند التمرير
+    @Volatile var topPadDp = 0
+    @Volatile var editing = false
 
     // يشغّل فيديو بالمشغّل الداخلي: (الرابط، عنوان الصفحة)
     var onPlay: ((String, String?) -> Unit)? = null
@@ -274,27 +211,6 @@ class BrowserController(private val act: Activity) {
         "/ads/", "/ad/", "preroll", "pre-roll", "popads", "exoclick", "juicyads", "trafficjunky", "tsyndicate",
         "advert", "/vast", "vast.xml", "/promo/"
     )
-
-    // مواقع الإعلانات والتتبع الإعلاني المعروفة: نقطعها كاملة لما المانع شغّال
-    private val adBlockHosts = listOf(
-        "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.", "pagead2.",
-        "imasdk.googleapis.com", "2mdn.net", "adnxs.com", "taboola.com", "outbrain.com", "popads.net", "popcash.net",
-        "propellerads.com", "exoclick.com", "exosrv.com", "exdynsrv.com", "realsrv.com", "juicyads.com", "trafficjunky.com",
-        "trafficfactory.biz", "tsyndicate.com", "adsterra.com", "mgid.com", "revcontent.com", "criteo.com", "criteo.net",
-        "amazon-adsystem.com", "moatads.com", "adsrvr.org", "rubiconproject.com", "pubmatic.com", "openx.net", "smaato.net",
-        "applovin.com", "unityads.unity3d.com", "ads.yahoo.com", "advertising.com", "adform.net", "teads.tv", "clickadu.com",
-        "hilltopads.net", "a-ads.com", "adcash.com", "bidswitch.net", "casalemedia.com", "spotxchange.com", "springserve.com",
-        "tremorhub.com", "adskeeper.com", "ad-maven.com", "admaven.com", "profitablecpmrate.com", "highperformanceformat.com",
-        "effectivegatecpm.com", "onclickads.net", "clickaine.com", "richpush.co"
-    )
-
-    private fun isBlocked(url: String): Boolean {
-        val low = url.lowercase()
-        if (!low.startsWith("http")) return false
-        val host = hostOf(low)
-        if (adBlockHosts.any { host.contains(it) }) return true
-        return low.contains("/pagead/") || low.contains("/adserver/")
-    }
 
     private fun dp(v: Int) = (v * act.resources.displayMetrics.density).toInt()
 
@@ -332,33 +248,7 @@ class BrowserController(private val act: Activity) {
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
         w.addJavascriptInterface(Js(t), "GP")
-        // ضغطة طويلة على أي رابط: قائمة زجاجية (فتح بنافذة جديدة، نسخ الرابط، نسخ نص الرابط، مشاركة)
-        var lx = 0f
-        var ly = 0f
-        w.setOnTouchListener { _, e ->
-            if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) { lx = e.x; ly = e.y }
-            false
-        }
-        w.setOnLongClickListener { v ->
-            val wv = v as WebView
-            val hr = wv.hitTestResult
-            val link = hr.extra ?: ""
-            if ((hr.type == WebView.HitTestResult.SRC_ANCHOR_TYPE || hr.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) && link.startsWith("http")) {
-                buzz(wv, false)
-                @Suppress("DEPRECATION")
-                val sc = if (wv.scale > 0f) wv.scale else act.resources.displayMetrics.density
-                val js = "(function(x,y){try{var e=document.elementFromPoint(x,y);while(e&&e.tagName!=='A')e=e.parentElement;" +
-                    "if(!e)return '';var t=(e.innerText||e.textContent||e.getAttribute('aria-label')||e.title||'');" +
-                    "return t.replace(/\\s+/g,' ').trim();}catch(err){return ''}})(${lx / sc},${ly / sc})"
-                wv.evaluateJavascript(js) { res ->
-                    val txt = try { (org.json.JSONTokener(res).nextValue() as? String) ?: "" } catch (_: Throwable) { "" }
-                    showLinkMenu(link, txt)
-                }
-                true
-            } else false
-        }
-        val ticks = WebScrollTicks(act.resources.displayMetrics.density)
-        w.setOnScrollChangeListener { v, _, y, _, oy -> if (resumed) ticks.onScroll(v as WebView, y, oy) }
+        w.setOnScrollChangeListener { v, _, sy, _, oy -> if (t === tab) onWebScroll(v, sy, oy) }
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
                 WebViewCompat.addDocumentStartJavaScript(w, HOOK_JS, setOf("*"))
@@ -386,6 +276,7 @@ class BrowserController(private val act: Activity) {
                 }
                 if (!editing || t !== tab) t.urlText = url ?: ""
                 t.title = view.title ?: ""
+                if (adBlock) view.evaluateJavascript(adCss, null)
                 BrowserHistory.add(act.applicationContext, view.title, url)
                 scan(t)
                 updateBack(t)
@@ -396,9 +287,8 @@ class BrowserController(private val act: Activity) {
             // كل طلب تسويه الصفحة (فيديو، m3u8، ...) يمر من هنا، حتى طلبات الإطارات
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val u = request.url.toString()
-                if (adOn && !request.isForMainFrame && isBlocked(u)) {
-                    return WebResourceResponse("text/plain", "utf-8", 200, "OK", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
-                }
+                if (adBlock && !request.isForMainFrame && isAdHost(request.url.host))
+                    return WebResourceResponse("text/plain", "utf-8", 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
                 if (classify(u) != null) addHit(t, u, -1L, false, "", request.requestHeaders?.get("Referer") ?: "")
                 return null
             }
@@ -431,6 +321,87 @@ class BrowserController(private val act: Activity) {
         }
         return w
     }
+
+    fun saveFab() { prefs.edit().putFloat("fab_x", fabX).putFloat("fab_y", fabY).apply() }
+
+    fun toggleAdBlock() {
+        adBlock = !adBlock
+        prefs.edit().putBoolean("adblock", adBlock).apply()
+        Toast.makeText(act, if (adBlock) "حجب الإعلانات: مفعّل" else "حجب الإعلانات: متوقف", Toast.LENGTH_SHORT).show()
+        reload()
+    }
+
+    // يحدّث المسافة العلوية بالصفحة المفتوحة (لو تغيّر حجم الهيدر)
+    fun applyTopPad() {
+        val w = tab.web ?: return
+        val p = topPadDp
+        w.evaluateJavascript("(function(){var s=document.getElementById('__gptop');if(!s){s=document.createElement('style');s.id='__gptop';(document.head||document.documentElement).appendChild(s);}s.textContent='html{padding-top:" + p + "px!important;box-sizing:border-box!important}';})()", null)
+    }
+
+    // لقطة مصغّرة للصفحة لعرضها بقائمة التبويبات
+    fun snapshot(t: BTab = tab) {
+        val w = t.web ?: return
+        if (t.home || w.width <= 0 || w.height <= 0) return
+        try {
+            val sc = 0.4f
+            val bmp = Bitmap.createBitmap((w.width * sc).toInt().coerceAtLeast(1), (w.height * sc).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(bmp)
+            c.drawColor(Color.BLACK)
+            c.scale(sc, sc)
+            w.draw(c)
+            t.preview = bmp.asImageBitmap()
+        } catch (_: Throwable) {}
+    }
+
+    // هزات التمرير بالصفحة: نفس منطق قوائم التشغيل (سرعة بطيئة = هزات بطيئة، سريعة = سريعة، وهزة عند الوصول للأعلى/الأسفل)
+    private var hapLastMs = 0L
+    private var hapSpeed = 0f
+    private var hapAccum = 0f
+    private var hapLastTick = 0L
+
+    private fun onWebScroll(w: View, sy: Int, oy: Int) {
+        val delta = kotlin.math.abs(sy - oy).toFloat()
+        if (delta == 0f) return
+        val d = act.resources.displayMetrics.density
+        val now = android.os.SystemClock.uptimeMillis()
+        val dt = (now - hapLastMs).coerceAtLeast(1L)
+        if (hapLastMs == 0L || dt > 200L) { hapSpeed = 0f; hapAccum = 0f }
+        hapLastMs = now
+        hapSpeed = hapSpeed * 0.75f + (delta / dt * 1000f) * 0.25f
+        hapAccum += delta
+        val sDp = hapSpeed / d
+        val slow = 60f; val fast = 2400f
+        val frac = if (sDp <= slow) 0f else if (sDp >= fast) 1f else (kotlin.math.ln(sDp / slow) / kotlin.math.ln(fast / slow))
+        val interval = (260.0 * Math.pow(30.0 / 260.0, frac.toDouble())).toLong()
+        if (hapAccum >= 6f * d && now - hapLastTick >= interval) {
+            hapLastTick = now; hapAccum = 0f
+            scrollTick(w)
+        }
+        if (sy <= 0 && oy > 0) buzz(w, false, scroll = true)
+        else if (sy > oy && !w.canScrollVertically(1)) buzz(w, false, scroll = true)
+    }
+
+    private val adHosts = listOf(
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com", "pagead2.googlesyndication.com",
+        "exoclick.com", "exosrv.com", "juicyads.com", "trafficjunky.net", "popads.net", "popcash.net", "propellerads.com",
+        "adsterra.com", "highperformanceformat.com", "hilltopads.net", "admaven.com", "onclickads.net", "clickadu.com",
+        "taboola.com", "outbrain.com", "mgid.com", "revcontent.com", "adnxs.com", "adsrvr.org", "criteo.com", "criteo.net",
+        "pubmatic.com", "rubiconproject.com", "openx.net", "amazon-adsystem.com", "tsyndicate.com", "a-ads.com",
+        "ero-advertising.com", "trafficstars.com", "adcash.com", "bidvertiser.com", "yllix.com", "adskeeper.com",
+        "popunder.net", "syndication.exoclick.com", "ads.yahoo.com", "moatads.com", "adform.net", "smartadserver.com",
+        "imasdk.googleapis.com", "2mdn.net", "adtng.com", "realsrv.com", "tapioni.com", "profitablegatecpm.com"
+    )
+
+    private fun isAdHost(h: String?): Boolean {
+        if (h.isNullOrEmpty()) return false
+        val low = h.lowercase()
+        return adHosts.any { low == it || low.endsWith(".$it") }
+    }
+
+    private val adCss = "(function(){if(document.getElementById('__gpcss'))return;var s=document.createElement('style');s.id='__gpcss';" +
+        "s.textContent='ins.adsbygoogle,.adsbygoogle,iframe[src*=\"doubleclick\"],iframe[src*=\"googlesyndication\"],iframe[src*=\"exoclick\"]," +
+        "[id^=\"google_ads\"],[class*=\"ad-banner\"],[class*=\"adbanner\"],[id*=\"adbanner\"],[class*=\"popunder\"],div[id^=\"div-gpt-ad\"]{display:none!important}';" +
+        "(document.head||document.documentElement).appendChild(s);})()"
 
     fun exitFullscreen() {
         val v = customView ?: return
@@ -493,28 +464,12 @@ class BrowserController(private val act: Activity) {
         t.urlText = ""
         t.title = ""
         t.pageUrl = ""
-        t.thumb = null
     }
 
     // ---------- التبويبات ----------
 
-    // صورة مصغّرة من الصفحة المعروضة (بدون المساحة اللي تحت الهيدر) تظهر بكرت التبويب
-    fun captureThumb(t: BTab = tab) {
-        val w = t.web ?: return
-        if (t.home || w.width <= 0 || w.height <= 0) return
-        try {
-            val sc = 0.3f
-            val bmp = Bitmap.createBitmap((w.width * sc).toInt().coerceAtLeast(1), (w.height * sc).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-            val c = android.graphics.Canvas(bmp)
-            c.scale(sc, sc)
-            c.translate(0f, -topInsetDp * act.resources.displayMetrics.density)
-            w.draw(c)
-            t.thumb = bmp
-        } catch (_: Throwable) {}
-    }
-
     fun newTab() {
-        captureThumb()
+        snapshot()
         pauseWeb()
         sheet?.dismiss()
         editing = false
@@ -524,7 +479,7 @@ class BrowserController(private val act: Activity) {
 
     fun switchTo(i: Int) {
         if (i !in tabs.indices || i == curIdx) return
-        captureThumb()
+        snapshot()
         pauseWeb()
         sheet?.dismiss()
         editing = false
@@ -555,10 +510,7 @@ class BrowserController(private val act: Activity) {
 
     private inner class Js(private val t: BTab) {
         @JavascriptInterface
-        fun inset(): Int = topInsetDp
-
-        @JavascriptInterface
-        fun adblock(): Boolean = adOn
+        fun topPad(): Int = topPadDp
 
         @JavascriptInterface
         fun hit(url: String?, ct: String?, ref: String?, dur: Double) {
@@ -591,7 +543,6 @@ class BrowserController(private val act: Activity) {
     }
 
     private fun addHit(t: BTab, url: String, durMs: Long, fromDom: Boolean, ct: String = "", ref: String = "") {
-        if (adOn && isBlocked(url)) return
         val low = ct.lowercase()
         val byExt = classify(url)
         val kind = byExt ?: when {
@@ -714,7 +665,6 @@ class BrowserController(private val act: Activity) {
     private fun meta(h: VideoHit) {
         var dur = -1L
         var bmp: Bitmap? = null
-        var qh = 0
         val t = Thread {
             val r = MediaMetadataRetriever()
             try {
@@ -722,18 +672,7 @@ class BrowserController(private val act: Activity) {
                 dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: -1L
                 val vw = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                 val vh = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                val big = maxOf(vw, vh)
-                qh = when {
-                    big <= 0 -> 0
-                    big >= 3400 -> 2160
-                    big >= 2400 -> 1440
-                    big >= 1800 -> 1080
-                    big >= 1200 -> 720
-                    big >= 800 -> 480
-                    big >= 560 -> 360
-                    big >= 380 -> 240
-                    else -> minOf(vw, vh)
-                }
+                if (h.res <= 0 && vw > 0 && vh > 0) h.res = minOf(vw, vh)
                 val at = if (dur > 8000L) 3_000_000L else if (dur > 0L) dur * 250L else 0L
                 bmp = r.getScaledFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 256, 144)
             } catch (_: Throwable) {
@@ -743,7 +682,6 @@ class BrowserController(private val act: Activity) {
         t.start()
         t.join(7_000)
         if (dur > 0L && h.durMs < 0L) h.durMs = dur
-        if (qh > 0 && h.res == 0) h.res = qh
         h.thumb = bmp
     }
 
@@ -865,80 +803,18 @@ class BrowserController(private val act: Activity) {
         val v = visible()
         sheetTitle?.text = "اختر الفيديو (${v.size})"
         list.removeAllViews()
-        // أعلى جودة بين الفيديوهات (بدون الإعلانات والمقاطع القصيرة): تتلوّن بالأخضر الخفيف
-        val real = v.filter { it.rank() == 0 }
-        val top = real.maxOfOrNull { it.quality() } ?: 0
-        val mark = v.size >= 2 && top > 0 && v.any { it.quality() < top }
-        for (h in v) list.addView(row(h, mark && h.rank() == 0 && h.quality() == top))
-    }
-
-    // قائمة الضغطة الطويلة على الرابط: كرت زجاجي فوق شاشة مموهة (على أندرويد 12+)
-    private fun showLinkMenu(url: String, text: String) {
-        val d = Dialog(act)
-        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        val r = dp(26).toFloat()
-        val card = LinearLayout(act).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xCC3A4068.toInt(), 0xB8161A2C.toInt())).apply {
-                cornerRadius = r; setStroke(dp(1), 0x55FFFFFF)
-            }
-            setPadding(dp(10), dp(14), dp(10), dp(10))
-        }
-        card.addView(TextView(act).apply {
-            this.text = url
-            setTextColor(0xB3FFFFFF.toInt()); textSize = 12f; maxLines = 2; ellipsize = TextUtils.TruncateAt.MIDDLE
-            textDirection = View.TEXT_DIRECTION_LTR
-            setPadding(dp(8), 0, dp(8), dp(10))
-        })
-        fun item(label: String, onClick: () -> Unit) {
-            card.addView(TextView(act).apply {
-                this.text = label
-                setTextColor(Color.WHITE); textSize = 16f; typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                background = bg(0x1AFFFFFF, dp(16).toFloat(), 0x22FFFFFF)
-                setPadding(dp(16), 0, dp(16), 0)
-                setOnClickListener { d.dismiss(); onClick() }
-            }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(6) })
-        }
-        fun copy(label: String, value: String) {
-            val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            cm.setPrimaryClip(android.content.ClipData.newPlainText(label, value))
-            Toast.makeText(act, "تم النسخ", Toast.LENGTH_SHORT).show()
-        }
-        item("فتح في نافذة جديدة") { newTab(); open(url) }
-        item("نسخ الرابط") { copy("link", url) }
-        item("نسخ نص الرابط") {
-            if (text.isBlank()) Toast.makeText(act, "هذا الرابط ما فيه نص", Toast.LENGTH_SHORT).show()
-            else copy("text", text)
-        }
-        item("مشاركة") {
-            try {
-                val i = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                    type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, url)
-                }
-                act.startActivity(android.content.Intent.createChooser(i, null))
-            } catch (_: Throwable) {}
-        }
-        d.setContentView(card)
-        d.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            val w = minOf((act.resources.displayMetrics.widthPixels * 0.88f).toInt(), dp(360))
-            setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
-            setGravity(Gravity.CENTER)
-            setDimAmount(0.35f)
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                val lp = attributes
-                lp.blurBehindRadius = dp(28)
-                attributes = lp
-            }
-        }
-        d.show()
+        // أعلى جودة بين الفيديوهات الحقيقية (مو الإعلانات): تتلوّن بالأخضر الخفيف
+        val known = v.filter { it.rank() == 0 && it.res > 0 }
+        val top = known.maxOfOrNull { it.res } ?: 0
+        val markBest = known.size >= 2 && known.any { it.res < top }
+        for (h in v) list.addView(row(h, markBest && h.rank() == 0 && h.res == top))
     }
 
     private fun pageTitle(): String = (tab.web?.title ?: "").replace(Regex("[\\t\\r\\n]+"), " ").trim()
 
-    private fun row(h: VideoHit, best: Boolean): View {
+    private fun resLabel(r: Int) = when { r >= 2160 -> "4K"; r >= 1440 -> "2K"; else -> "${r}p" }
+
+    private fun row(h: VideoHit, best: Boolean = false): View {
         val thumb = ImageView(act).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = bg(0xFF262A3A.toInt(), dp(12).toFloat())
@@ -954,7 +830,7 @@ class BrowserController(private val act: Activity) {
         }
         val info = ArrayList<String>()
         info += h.kind
-        if (h.quality() > 0) info += h.qualityLabel()
+        if (h.res > 0) info += resLabel(h.res)
         if (h.live) info += "بث مباشر"
         if (h.durMs > 0) info += fmtDur(h.durMs)
         if (h.size > 0) info += fmtSize(h.size)
@@ -963,17 +839,12 @@ class BrowserController(private val act: Activity) {
             textDirection = View.TEXT_DIRECTION_LTR
         }
         val t3 = TextView(act).apply {
-            val tag = when {
-                h.rank() == 2 -> "إعلان محتمل"
-                h.rank() == 1 -> "مقطع قصير — احتمال يكون إعلان"
-                best -> "★ أعلى جودة"
-                else -> ""
+            val tag = when (h.rank()) { 2 -> "إعلان محتمل"; 1 -> "مقطع قصير — احتمال يكون إعلان"; else -> "" }
+            if (best) { text = "★ أعلى جودة"; setTextColor(0xFF5DDC8B.toInt()); textSize = 11f; visibility = View.VISIBLE }
+            else {
+                text = tag; setTextColor(0xFFFFB454.toInt()); textSize = 11f
+                visibility = if (tag.isEmpty()) View.GONE else View.VISIBLE
             }
-            text = tag
-            setTextColor(if (best && h.rank() == 0) 0xFF4ADE80.toInt() else 0xFFFFB454.toInt())
-            textSize = 11f
-            if (best && h.rank() == 0) typeface = Typeface.DEFAULT_BOLD
-            visibility = if (tag.isEmpty()) View.GONE else View.VISIBLE
         }
         val col = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
@@ -993,7 +864,9 @@ class BrowserController(private val act: Activity) {
         val row = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = if (best) bg(0x3322C55E, dp(16).toFloat(), 0x9934D399.toInt()) else bg(0x14FFFFFF, dp(16).toFloat())
+            background = if (best) GradientDrawable().apply {
+                setColor(0x3334C759); cornerRadius = dp(16).toFloat(); setStroke(dp(1), 0x9934C759.toInt())
+            } else bg(0x14FFFFFF, dp(16).toFloat())
             setPadding(dp(8), dp(8), dp(10), dp(8))
             alpha = if (h.rank() == 0) 1f else 0.75f
             addView(thumb, LinearLayout.LayoutParams(dp(104), dp(60)))

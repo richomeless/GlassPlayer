@@ -218,8 +218,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // تنزيلات انقطعت بسبب إغلاق التطبيق: نستكملها
-        try { Downloads.resumePending(applicationContext) } catch (_: Throwable) {}
         // فتح جديد للتطبيق (مو من إشعار التشغيل ولا من فيديو خارجي): ما نكمل أي فيديو كان شغال قبل الإغلاق
         val coldStart = savedInstanceState == null &&
             intent?.getBooleanExtra("open_player", false) != true && intent?.action != android.content.Intent.ACTION_VIEW
@@ -966,12 +964,7 @@ fun impactBuzz(v: View, s: Float) {
 
 // زر حي: يصغر وهو مضغوط ويرتد، يتوهج عند اللمس، وإطاره يلمع بدوران بطيء جداً وسلس، مع هزة عند الضغط وعند الرفع
 @Composable
-fun Modifier.liveGlass(r: Dp, onClick: () -> Unit): Modifier = liveGlassLc(r, onClick, null)
-
-// نفس الزر الحي مع ضغطة طويلة اختيارية
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun Modifier.liveGlassLc(r: Dp, onClick: () -> Unit, onLongClick: (() -> Unit)?): Modifier {
+fun Modifier.liveGlass(r: Dp, onClick: () -> Unit): Modifier {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val view = androidx.compose.ui.platform.LocalView.current
@@ -1014,7 +1007,7 @@ fun Modifier.liveGlassLc(r: Dp, onClick: () -> Unit, onLongClick: (() -> Unit)?)
                 size = Size(size.width - w, size.height - w), cornerRadius = cr,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(w), alpha = 0.8f + 0.2f * gl)
         }
-        .combinedClickable(interactionSource = src, indication = null, onClick = onClick, onLongClick = onLongClick)
+        .clickable(interactionSource = src, indication = null, onClick = onClick)
 }
 
 // خط التطبيق: Instrument Sans (رزين وهادئ). خط الشعار: Tektur (فضائي). الحروف العربية تنزل على خط النظام تلقائياً
@@ -2282,9 +2275,6 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         }) {
             Box(Modifier.fillMaxSize().background(pal.bg1)) {
                 // الخلفية والقنوات كلها تتسجل في طبقة وحدة، وتنرسم تحت الهيدر فقط
-                // وجود صفحة المتصفح (وهي مفتوحة على موقع): 0 = غير ظاهرة، 1 = ظاهرة كاملة. نستخدمها لشريط عنوان المتصفح الزجاجي
-                val brIdxH = lists.indexOf(BR_KEY)
-                fun brPresence(): Float = if (brIdxH < 0 || br.home) 0f else (1f - kotlin.math.abs(pagePos() - brIdxH)).coerceIn(0f, 1f)
                 Box(Modifier.fillMaxSize().drawWithContent {
                     layer.record { this@drawWithContent.drawContent() }
                     clipRect(top = hh.toPx()) { drawLayer(layer) }
@@ -2504,8 +2494,6 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                             })
                     }
                 }
-                // شريط عنوان المتصفح: زجاج مثلّج حقيقي بنفس تمويه الهيدر، فوق الصفحة
-                BrowserBar(hh, br, layer, frost) { brPresence() }
             }
         }
 
