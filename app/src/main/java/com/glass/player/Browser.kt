@@ -263,6 +263,8 @@ class BrowserController(private val act: Activity) {
 
     // ارتفاع الجزء العلوي اللي يغطيه الهيدر وشريط العنوان (بوحدة dp): الصفحة تبدأ تحته وتظهر خلفه وقت التمرير
     @Volatile var topInsetDp = 0
+    var barPx by mutableIntStateOf(0)           // ارتفاع شريط العنوان الزجاجي بالبكسل (يقيسه الشريط نفسه)
+    var showTabs by mutableStateOf(false)       // شبكة التبويبات ظاهرة
 
     // يشغّل فيديو بالمشغّل الداخلي: (الرابط، عنوان الصفحة)
     var onPlay: ((String, String?) -> Unit)? = null
@@ -330,6 +332,31 @@ class BrowserController(private val act: Activity) {
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
         w.addJavascriptInterface(Js(t), "GP")
+        // ضغطة طويلة على أي رابط: قائمة زجاجية (فتح بنافذة جديدة، نسخ الرابط، نسخ نص الرابط، مشاركة)
+        var lx = 0f
+        var ly = 0f
+        w.setOnTouchListener { _, e ->
+            if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) { lx = e.x; ly = e.y }
+            false
+        }
+        w.setOnLongClickListener { v ->
+            val wv = v as WebView
+            val hr = wv.hitTestResult
+            val link = hr.extra ?: ""
+            if ((hr.type == WebView.HitTestResult.SRC_ANCHOR_TYPE || hr.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) && link.startsWith("http")) {
+                buzz(wv, false)
+                @Suppress("DEPRECATION")
+                val sc = if (wv.scale > 0f) wv.scale else act.resources.displayMetrics.density
+                val js = "(function(x,y){try{var e=document.elementFromPoint(x,y);while(e&&e.tagName!=='A')e=e.parentElement;" +
+                    "if(!e)return '';var t=(e.innerText||e.textContent||e.getAttribute('aria-label')||e.title||'');" +
+                    "return t.replace(/\\s+/g,' ').trim();}catch(err){return ''}})(${lx / sc},${ly / sc})"
+                wv.evaluateJavascript(js) { res ->
+                    val txt = try { (org.json.JSONTokener(res).nextValue() as? String) ?: "" } catch (_: Throwable) { "" }
+                    showLinkMenu(link, txt)
+                }
+                true
+            } else false
+        }
         val ticks = WebScrollTicks(act.resources.displayMetrics.density)
         w.setOnScrollChangeListener { v, _, y, _, oy -> if (resumed) ticks.onScroll(v as WebView, y, oy) }
         try {
@@ -843,6 +870,70 @@ class BrowserController(private val act: Activity) {
         val top = real.maxOfOrNull { it.quality() } ?: 0
         val mark = v.size >= 2 && top > 0 && v.any { it.quality() < top }
         for (h in v) list.addView(row(h, mark && h.rank() == 0 && h.quality() == top))
+    }
+
+    // قائمة الضغطة الطويلة على الرابط: كرت زجاجي فوق شاشة مموهة (على أندرويد 12+)
+    private fun showLinkMenu(url: String, text: String) {
+        val d = Dialog(act)
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val r = dp(26).toFloat()
+        val card = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xCC3A4068.toInt(), 0xB8161A2C.toInt())).apply {
+                cornerRadius = r; setStroke(dp(1), 0x55FFFFFF)
+            }
+            setPadding(dp(10), dp(14), dp(10), dp(10))
+        }
+        card.addView(TextView(act).apply {
+            this.text = url
+            setTextColor(0xB3FFFFFF.toInt()); textSize = 12f; maxLines = 2; ellipsize = TextUtils.TruncateAt.MIDDLE
+            textDirection = View.TEXT_DIRECTION_LTR
+            setPadding(dp(8), 0, dp(8), dp(10))
+        })
+        fun item(label: String, onClick: () -> Unit) {
+            card.addView(TextView(act).apply {
+                this.text = label
+                setTextColor(Color.WHITE); textSize = 16f; typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                background = bg(0x1AFFFFFF, dp(16).toFloat(), 0x22FFFFFF)
+                setPadding(dp(16), 0, dp(16), 0)
+                setOnClickListener { d.dismiss(); onClick() }
+            }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(6) })
+        }
+        fun copy(label: String, value: String) {
+            val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText(label, value))
+            Toast.makeText(act, "تم النسخ", Toast.LENGTH_SHORT).show()
+        }
+        item("فتح في نافذة جديدة") { newTab(); open(url) }
+        item("نسخ الرابط") { copy("link", url) }
+        item("نسخ نص الرابط") {
+            if (text.isBlank()) Toast.makeText(act, "هذا الرابط ما فيه نص", Toast.LENGTH_SHORT).show()
+            else copy("text", text)
+        }
+        item("مشاركة") {
+            try {
+                val i = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, url)
+                }
+                act.startActivity(android.content.Intent.createChooser(i, null))
+            } catch (_: Throwable) {}
+        }
+        d.setContentView(card)
+        d.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val w = minOf((act.resources.displayMetrics.widthPixels * 0.88f).toInt(), dp(360))
+            setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.CENTER)
+            setDimAmount(0.35f)
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                val lp = attributes
+                lp.blurBehindRadius = dp(28)
+                attributes = lp
+            }
+        }
+        d.show()
     }
 
     private fun pageTitle(): String = (tab.web?.title ?: "").replace(Regex("[\\t\\r\\n]+"), " ").trim()

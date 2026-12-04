@@ -71,6 +71,9 @@ class DlItem(val id: Long, var name: String, val url: String) {
     var doneAt by androidx.compose.runtime.mutableLongStateOf(0L)
     var fileName by androidx.compose.runtime.mutableStateOf("")     // اسم الملف النهائي مع الامتداد
     var durMs by androidx.compose.runtime.mutableLongStateOf(0L)    // مدة الفيديو
+    var rowUri = ""      // ملف التنزيل الجزئي بالمعرض (للاستكمال بعد إغلاق التطبيق)
+    var rowMime = ""
+    var rowName = ""
     var lastBytes = 0L
     var lastT = 0L
     var lastUi = 0L
@@ -98,6 +101,33 @@ object Downloads {
                 it.page = f.getOrNull(6) ?: ""
                 items.add(it)
             }
+        }
+    }
+
+    // التنزيلات غير المكتملة (منتظرة/جارية/متوقفة) تنحفظ، وإذا انقفل التطبيق أو انقتلت العملية تستكمل أول ما تفتح التطبيق
+    fun syncPending(ctx: Context) {
+        val p = items.filter { it.state == 0 || it.state == 1 || it.state == 5 }
+        prefs(ctx).edit().putString("dl_pending", p.joinToString("\n") { x ->
+            listOf(x.name, x.url, x.page, x.rowUri, x.rowMime, x.rowName).joinToString("\t") { v -> v.replace("\t", " ").replace("\n", " ") }
+        }).apply()
+    }
+
+    private var resumedOnce = false
+
+    @Synchronized fun resumePending(ctx: Context) {
+        if (resumedOnce) return
+        resumedOnce = true
+        init(ctx)
+        val lines = (prefs(ctx).getString("dl_pending", "") ?: "").split("\n").filter { it.isNotBlank() }
+        for (l in lines) {
+            val f = l.split("\t")
+            if (f.size < 2 || f[1].isBlank()) continue
+            val url = f[1]
+            // لو الخدمة لسا شغالة وعندها نفس التنزيل ما نكرره
+            if (items.any { it.url == url && (it.state == 0 || it.state == 1 || it.state == 5) }) continue
+            try {
+                DownloadService.enqueue(ctx, f[0], url, f.getOrElse(2) { "" }, f.getOrElse(3) { "" }, f.getOrElse(4) { "" }, f.getOrElse(5) { "" })
+            } catch (_: Throwable) {}
         }
     }
 
@@ -199,6 +229,9 @@ private class DlJob(val name: String, val url: String, val item: DlItem) {
     @Volatile var tmp: java.io.File? = null
     @Volatile var tmp2: java.io.File? = null
     @Volatile var hasSlot = false
+    @Volatile var resumeUri: Uri? = null
+    @Volatile var resumeMime = ""
+    @Volatile var resumeName = ""
 }
 private class KeyInfo(val uri: String, val iv: ByteArray?)
 private class Seg(val url: String, val range: String?, val seq: Long, val key: KeyInfo?)
@@ -223,8 +256,9 @@ class DownloadService : Service() {
             ctx.startService(Intent(ctx, DownloadService::class.java).setAction(ACT_CANCEL).putExtra("id", id))
         }
 
-        fun enqueue(ctx: Context, name: String, url: String, page: String = "") {
+        fun enqueue(ctx: Context, name: String, url: String, page: String = "", row: String = "", mime: String = "", outName: String = "") {
             val i = Intent(ctx, DownloadService::class.java).putExtra("name", name).putExtra("url", url).putExtra("page", page)
+                .putExtra("row", row).putExtra("mime", mime).putExtra("oname", outName)
             ctx.startForegroundService(i)
         }
     }
@@ -244,11 +278,13 @@ class DownloadService : Service() {
                 // إلغاء تنزيل واحد (جاري أو منتظر أو متوقف)
                 jobs[id]?.cancel()
                 active.remove(id)?.item?.let { it.state = 4; it.speed = 0L; it.note = "" }
+                Downloads.syncPending(applicationContext)
             } else {
                 // إلغاء الكل (زر الإشعار)
                 jobs.values.forEach { it.cancel() }
                 active.values.forEach { it.item.state = 4; it.item.speed = 0L; it.item.note = "" }
                 active.clear()
+                Downloads.syncPending(applicationContext)
                 toast("تم إلغاء التحميل")
             }
             finishIfIdle()
@@ -257,19 +293,27 @@ class DownloadService : Service() {
         val url = intent?.getStringExtra("url") ?: ""
         val name = intent?.getStringExtra("name") ?: "video"
         val page = intent?.getStringExtra("page") ?: ""
+        val row = intent?.getStringExtra("row") ?: ""
         if (url.isBlank()) { finishIfIdle(); return START_NOT_STICKY }
         if (active.values.any { it.url == url }) {
             toast("هذا الفيديو قيد التحميل أصلاً")
         } else {
             val j = DlJob(name, url, Downloads.add(name, url, page))
+            val oname = intent?.getStringExtra("oname") ?: ""
+            if (row.isNotEmpty() && oname.isNotEmpty()) {
+                j.resumeUri = try { Uri.parse(row) } catch (_: Throwable) { null }
+                j.resumeMime = intent?.getStringExtra("mime")?.ifEmpty { null } ?: "video/mp4"
+                j.resumeName = oname
+            }
             active[j.item.id] = j
+            Downloads.syncPending(applicationContext)
             jobs[j.item.id] = scope.launch {
                 try { runOne(j) } finally {
                     active.remove(j.item.id); jobs.remove(j.item.id)
                     withContext(NonCancellable + Dispatchers.Main) { finishIfIdle() }
                 }
             }
-            toast("بدأ التحميل… تابعه من تبويب التنزيلات")
+            toast(if (j.resumeUri != null) "استُكمل التحميل… تابعه من تبويب التنزيلات" else "بدأ التحميل… تابعه من تبويب التنزيلات")
         }
         return START_NOT_STICKY
     }
@@ -425,6 +469,7 @@ class DownloadService : Service() {
             j.tmp = null
             try { j.tmp2?.delete() } catch (_: Throwable) {}
             j.tmp2 = null
+            Downloads.syncPending(applicationContext)
         }
     }
 
@@ -495,7 +540,29 @@ class DownloadService : Service() {
         }
     }
 
+    // استكمال تنزيل مباشر انقطع (أُغلق التطبيق): نكمل من حجم الملف الجزئي. لو السيرفر ما يدعم الاستكمال نبدأ من الصفر
+    private suspend fun tryResume(j: DlJob, uri: Uri): Triple<Uri, String, String>? {
+        fun drop() { try { contentResolver.delete(uri, null, null) } catch (_: Throwable) {} }
+        val off = try { contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L } catch (_: Throwable) { -1L }
+        if (off <= 0L) { drop(); return null }
+        val c = try { open(j.url, "bytes=$off-") } catch (_: Throwable) { drop(); return null }
+        if (c.responseCode != 206) { c.disconnect(); drop(); return null }
+        val total = c.getHeaderField("Content-Range")?.substringAfter('/', "")?.toLongOrNull() ?: (off + c.contentLengthLong)
+        j.row = uri
+        j.item.rowUri = uri.toString(); j.item.rowMime = j.resumeMime; j.item.rowName = j.resumeName
+        trace("DL resume off=$off total=$total")
+        try {
+            pump(j, uri, c, BufferedInputStream(c.inputStream, 1 shl 16), off, total, true)
+        } finally { c.disconnect() }
+        return Triple(uri, j.resumeMime, j.resumeName)
+    }
+
     private suspend fun doDownload(j: DlJob): Triple<Uri, String, String> = withContext(Dispatchers.IO) {
+        j.resumeUri?.let { ru ->
+            j.resumeUri = null
+            val r = tryResume(j, ru)
+            if (r != null) return@withContext r
+        }
         val c = open(j.url)
         try {
             val ct = (c.contentType ?: "").lowercase(Locale.ROOT)
@@ -525,11 +592,20 @@ class DownloadService : Service() {
         val name = fileName(j.name, ext)
         val uri = createRow(name, mime)
         j.row = uri
-        var got = 0L
+        j.item.rowUri = uri.toString(); j.item.rowMime = mime; j.item.rowName = name
+        Downloads.syncPending(applicationContext)
+        pump(j, uri, c, ins, 0L, total, false)
+        return Triple(uri, mime, name)
+    }
+
+    // نسخ بيانات الاتصال للملف (من بايت startAt، مع إلحاق لو استكمال)، مع الإيقاف المؤقت والاستكمال
+    private suspend fun pump(j: DlJob, uri: Uri, c: HttpURLConnection, ins: InputStream, startAt: Long, total: Long, append: Boolean) {
+        var got = startAt
         var cur = c
         var inp: InputStream = ins
         try {
-            contentResolver.openOutputStream(uri)!!.use { o ->
+            val os = (if (append) contentResolver.openOutputStream(uri, "wa") else contentResolver.openOutputStream(uri))!!
+            os.use { o ->
                 val buf = ByteArray(256 * 1024)
                 while (true) {
                     val r = inp.read(buf)
@@ -563,7 +639,6 @@ class DownloadService : Service() {
             if (cur !== c) try { cur.disconnect() } catch (_: Throwable) {}
         }
         if (total > 0 && got < total) throw IOException("انقطع التحميل قبل ما يكتمل")
-        return Triple(uri, mime, name)
     }
 
     private fun pickExt(c: HttpURLConnection, ct: String): String {

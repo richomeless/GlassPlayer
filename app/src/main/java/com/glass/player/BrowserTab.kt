@@ -31,6 +31,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -116,7 +119,6 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
     val focus = LocalFocusManager.current
     var hist by remember { mutableStateOf(BrowserHistory.load(ctx)) }
     var text by remember { mutableStateOf("") }
-    var showTabs by remember { mutableStateOf(false) }
     LaunchedEffect(br.home) { if (br.home) hist = BrowserHistory.load(ctx) }
     // لو طلعنا من التبويب نوقف أي صوت يشتغل بالصفحة
     DisposableEffect(Unit) { onDispose { br.pauseWeb() } }
@@ -129,9 +131,9 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
         val hhPx = with(dens) { hh.toPx() }
         var areaW by remember { mutableIntStateOf(0) }
         var areaH by remember { mutableIntStateOf(0) }
-        var barH by remember { mutableIntStateOf(0) }
         // الصفحة تبدأ تحت الهيدر وشريط العنوان، وتظهر خلفهما وقت التمرير (الهيدر زجاج شفاف)
-        SideEffect { br.topInsetDp = ((hhPx + barH) / dens.density).roundToInt() }
+        val barPx = br.barPx
+        SideEffect { br.topInsetDp = ((hhPx + barPx) / dens.density).roundToInt() }
         Box(Modifier.fillMaxSize().onSizeChanged { areaW = it.width; areaH = it.height }) {
             androidx.compose.runtime.key(br.tab.id) {
                 AndroidView(
@@ -143,38 +145,9 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
                     modifier = Modifier.fillMaxSize().navigationBarsPadding().imePadding()
                 )
             }
-            Column(Modifier.fillMaxWidth().padding(top = hh).onSizeChanged { barH = it.height }) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).glass(18.dp).padding(start = 4.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextField(
-                        value = br.urlText, onValueChange = { br.urlText = it }, singleLine = true,
-                        textStyle = TextStyle(textDirection = TextDirection.Ltr, fontSize = 14.sp),
-                        modifier = Modifier.weight(1f).onFocusChanged { br.editing = it.isFocused },
-                        colors = fieldColors,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
-                        keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); br.open(br.urlText) })
-                    )
-                    AdBtn(br)
-                    TabsBtn(br.tabs.size) { focus.clearFocus(); br.captureThumb(); showTabs = true }
-                    Box(Modifier.size(44.dp).clickable { br.reload() }, contentAlignment = Alignment.Center) {
-                        Icon(IRefresh, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
-                    }
-                    Box(Modifier.size(44.dp).clickable { focus.clearFocus(); br.goHome() }, contentAlignment = Alignment.Center) {
-                        Icon(IClose, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
-                    }
-                }
-                Box(Modifier.fillMaxWidth().height(2.dp)) {
-                    if (br.progress in 1..99) LinearProgressIndicator(
-                        progress = { br.progress / 100f }, color = pal.dot, trackColor = Color.Transparent,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
             // زر الفيديوهات العائم: يتوهج لما يلقط فيديو، وتقدر تسحبه لأي مكان
-            DiscoverFab(br, areaW, areaH, hhPx + with(dens) { 76.dp.toPx() })
-            if (showTabs) TabsOverlay(hh, br) { showTabs = false }
+            DiscoverFab(br, areaW, areaH, hhPx + br.barPx)
+            if (br.showTabs) TabsOverlay(hh, br) { br.showTabs = false }
         }
         return
     }
@@ -199,7 +172,7 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
                     Icon(IGo, contentDescription = null, tint = pal.text, modifier = Modifier.size(22.dp))
                 }
                 AdBtn(br)
-                TabsBtn(br.tabs.size) { focus.clearFocus(); showTabs = true }
+                TabsBtn(br.tabs.size) { focus.clearFocus(); br.showTabs = true }
             }
         }
         item {
@@ -221,7 +194,7 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
             }
         }
     }
-    if (showTabs) TabsOverlay(hh, br) { showTabs = false }
+    if (br.showTabs) TabsOverlay(hh, br) { br.showTabs = false }
     }
 }
 
@@ -232,6 +205,64 @@ private fun TabsBtn(n: Int, onClick: () -> Unit) {
     Box(Modifier.size(44.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Box(Modifier.size(22.dp).border(1.8.dp, pal.text, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
             Text(n.toString(), color = pal.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+// شريط عنوان المتصفح: زجاج مثلّج حقيقي (نفس تمويه الهيدر بنفس الدرجة) فوق الصفحة، وتظهر الصفحة من خلفه وقت التمرير
+@Composable
+fun BoxScope.BrowserBar(
+    hh: Dp, br: BrowserController, layer: androidx.compose.ui.graphics.layer.GraphicsLayer,
+    frost: androidx.compose.ui.graphics.RenderEffect?, presence: () -> Float
+) {
+    val pal = LocalPal.current
+    val focus = LocalFocusManager.current
+    val pr = presence()
+    if (br.home || br.showTabs || pr < 0.02f) return
+    val shape = RoundedCornerShape(18.dp)
+    val fieldColors = TextFieldDefaults.colors(
+        focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+        focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent
+    )
+    Column(
+        Modifier.align(Alignment.TopStart).offset(y = hh).fillMaxWidth()
+            .onSizeChanged { br.barPx = it.height }
+            .graphicsLayer { alpha = pr }
+    ) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+            // طبقة التمويه: نفس طبقة الصفحة المسجّلة، مموهة بنفس قوة الهيدر، ومقصوصة بشكل الشريط
+            Box(
+                Modifier.matchParentSize()
+                    .graphicsLayer { renderEffect = frost; this.shape = shape; clip = true }
+                    .drawBehind {
+                        translate(-12.dp.toPx(), -(hh.toPx() + 6.dp.toPx())) { drawLayer(layer) }
+                    }
+            )
+            Box(Modifier.matchParentSize().background(pal.glassFill, shape).border(1.dp, pal.glassStroke, shape))
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextField(
+                    value = br.urlText, onValueChange = { br.urlText = it }, singleLine = true,
+                    textStyle = TextStyle(textDirection = TextDirection.Ltr, fontSize = 14.sp),
+                    modifier = Modifier.weight(1f).onFocusChanged { br.editing = it.isFocused },
+                    colors = fieldColors,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
+                    keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); br.open(br.urlText) })
+                )
+                AdBtn(br)
+                TabsBtn(br.tabs.size) { focus.clearFocus(); br.captureThumb(); br.showTabs = true }
+                Box(Modifier.size(44.dp).clickable { br.reload() }, contentAlignment = Alignment.Center) {
+                    Icon(IRefresh, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
+                }
+                Box(Modifier.size(44.dp).clickable { focus.clearFocus(); br.goHome() }, contentAlignment = Alignment.Center) {
+                    Icon(IClose, contentDescription = null, tint = pal.text, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(2.dp)) {
+            if (br.progress in 1..99) LinearProgressIndicator(
+                progress = { br.progress / 100f }, color = pal.dot, trackColor = Color.Transparent,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
