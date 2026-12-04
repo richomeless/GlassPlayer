@@ -2275,9 +2275,12 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         }) {
             Box(Modifier.fillMaxSize().background(pal.bg1)) {
                 // الخلفية والقنوات كلها تتسجل في طبقة وحدة، وتنرسم تحت الهيدر فقط
+                // وجود صفحة المتصفح (وهي مفتوحة على موقع) تحت الهيدر: 0 = غير ظاهرة، 1 = ظاهرة كاملة. الهيدر يصير زجاج شفاف والصفحة تظهر خلفه
+                val brIdxH = lists.indexOf(BR_KEY)
+                fun brPresence(): Float = if (brIdxH < 0 || br.home) 0f else (1f - kotlin.math.abs(pagePos() - brIdxH)).coerceIn(0f, 1f)
                 Box(Modifier.fillMaxSize().drawWithContent {
                     layer.record { this@drawWithContent.drawContent() }
-                    clipRect(top = hh.toPx()) { drawLayer(layer) }
+                    clipRect(top = hh.toPx() * (1f - brPresence())) { drawLayer(layer) }
                 }) {
                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(pal.bg1, pal.bg2))))
                     Box(Modifier.fillMaxSize().drawBehind {
@@ -2379,8 +2382,11 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                 // الهيدر: زجاج مضبب حقيقي، نفس الطبقة لكن مموهة بقوة
                 Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(hh)) {
                     Box(Modifier.fillMaxSize()
-                        .graphicsLayer { renderEffect = frost; clip = true }
+                        .graphicsLayer { renderEffect = frost; clip = true; alpha = 1f - brPresence() }
                         .drawBehind { drawLayer(layer) })
+                    // فوق صفحة المتصفح: غشاء زجاجي شفاف (يظهر الموقع من خلفه) بدل التمويه
+                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = brPresence() }
+                        .background(Brush.verticalGradient(listOf(pal.bg1.copy(alpha = 0.72f), pal.bg1.copy(alpha = 0.34f)))))
                     Box(Modifier.fillMaxSize().background(pal.headerTint))
                     // حافة الهيدر السفلية: مذنّب متوهج متغير الألوان وذيل يتلاشى
                     Box(Modifier.align(Alignment.BottomCenter).offset(y = 30.dp).fillMaxWidth().height(60.dp).drawBehind {
