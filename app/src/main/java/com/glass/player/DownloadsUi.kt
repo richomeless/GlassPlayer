@@ -39,6 +39,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val IDlPause = mkIcon("M6 19h4V5H6v14zm8-14v14h4V5h-4z")
+private val IDlPlay = mkIcon("M8 5v14l11-7z")
 private val IDlClose = mkIcon("M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z")
 
 // قائمة التنزيلات (قائمة عمودية): الجاري والمنتظر والمكتمل. الضغط على المكتمل يشغّله
@@ -57,8 +59,9 @@ fun DownloadsPage(hh: Dp, onPlay: (Channel) -> Unit) {
             items(list, key = { it.id }) { d ->
                 DlRow(d,
                     onPlay = { if (d.state == 2 && d.uri.isNotEmpty()) onPlay(Channel(d.name, d.uri)) },
+                    onToggle = { d.state = if (d.state == 5) 0 else 5 },
                     onAction = {
-                        if (d.state == 0 || d.state == 1) DownloadService.cancel(ctx, d.id)
+                        if (d.state == 0 || d.state == 1 || d.state == 5) DownloadService.cancel(ctx, d.id)
                         else {
                             Downloads.remove(ctx, d)
                             if (d.state == 2) Toast.makeText(ctx, "انشال من القائمة (الملف باقي بالمعرض)", Toast.LENGTH_SHORT).show()
@@ -75,7 +78,7 @@ fun DownloadsPage(hh: Dp, onPlay: (Channel) -> Unit) {
 }
 
 @Composable
-private fun DlRow(d: DlItem, onPlay: () -> Unit, onAction: () -> Unit) {
+private fun DlRow(d: DlItem, onPlay: () -> Unit, onToggle: () -> Unit, onAction: () -> Unit) {
     val pal = LocalPal.current
     val active = d.state == 0 || d.state == 1
     val base = Modifier.fillMaxWidth()
@@ -88,12 +91,19 @@ private fun DlRow(d: DlItem, onPlay: () -> Unit, onAction: () -> Unit) {
             Text(cleanName(d.name), color = pal.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))
             Text(dlStatus(d), color = pal.textDim, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (d.state == 1) {
+            if (d.state == 1 || d.state == 5) {
                 Spacer(Modifier.height(8.dp))
                 val frac by animateFloatAsState(if (d.pct >= 0) d.pct / 100f else 0.3f, tween(400), label = "dlp")
                 Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(pal.text.copy(alpha = 0.15f))) {
                     Box(Modifier.fillMaxWidth(frac.coerceIn(0f, 1f)).fillMaxHeight().background(pal.dot, RoundedCornerShape(2.dp)))
                 }
+            }
+        }
+        // إيقاف مؤقت / استكمال (ما يظهر وقت التحويل والحفظ الأخير)
+        val converting = d.state == 1 && d.note.isNotEmpty() && (d.pct >= 100 || d.bytes == 0L) && d.note != "جاري الاتصال…"
+        if ((d.state == 0 || d.state == 1 || d.state == 5) && !converting) {
+            Box(Modifier.size(44.dp).clickable(onClick = onToggle), contentAlignment = Alignment.Center) {
+                Icon(if (d.state == 5) IDlPlay else IDlPause, contentDescription = null, tint = pal.text, modifier = Modifier.size(22.dp))
             }
         }
         Box(Modifier.size(44.dp).clickable(onClick = onAction), contentAlignment = Alignment.Center) {
@@ -113,6 +123,7 @@ private fun dlStatus(d: DlItem): String = when (d.state) {
             (if (d.pct >= 0) "${d.pct}%  •  " else "") + fmtSize(d.bytes) + tot + sp
         }
     }
+    5 -> "متوقف مؤقتاً  •  " + (if (d.pct >= 0) "${d.pct}%  •  " else "") + fmtSize(d.bytes) + (if (d.total > 0L) " / ${if (d.estimated) "~" else ""}${fmtSize(d.total)}" else "")
     2 -> fmtSize(d.bytes) + (if (d.doneAt > 0L) "  •  " + SimpleDateFormat("d/M  HH:mm", Locale.US).format(Date(d.doneAt)) else "")
     3 -> "فشل: ${d.note}"
     else -> "ملغي"

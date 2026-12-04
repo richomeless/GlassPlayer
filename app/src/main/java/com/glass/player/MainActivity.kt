@@ -143,6 +143,7 @@ import java.net.URL
 
 // تبويب التنزيلات: اسم خاص ضمن قائمة الصفحات (يسار "كل الفيديوهات")
 const val DL_KEY = "\u0001dl"
+const val BR_KEY = "\u0001br"
 
 data class Channel(val name: String, val url: String, val logo: String = "", val ref: String = "", val ua: String = "")
 
@@ -582,6 +583,15 @@ fun SettingsBody(mode: Int, style: Int, onMode: (Int) -> Unit, onStyle: (Int) ->
                         modifier = Modifier.padding(start = 4.dp, top = 10.dp))
                     Spacer(Modifier.height(28.dp))
                     HapticsSetting(hapAll, hapList, hapVideo, hapScroll, onHapAll, onHapList, onHapVideo, onHapScroll, hapOpen, onHapOpen)
+                    Spacer(Modifier.height(28.dp))
+                    val dlCtx = androidx.compose.ui.platform.LocalContext.current
+                    var dlMax by remember { mutableIntStateOf(Downloads.maxParallel(dlCtx)) }
+                    Text("عدد التنزيلات المتزامنة (الحد الأقصى 10)", color = pal.textDim, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SettingChoice("−", false, dlMax > 1, Modifier.weight(1f), 20.sp) { buzz(view, false); dlMax -= 1; Downloads.setMaxParallel(dlCtx, dlMax) }
+                        SettingChoice("$dlMax", true, true, Modifier.weight(1f), 18.sp) {}
+                        SettingChoice("+", false, dlMax < 10, Modifier.weight(1f), 20.sp) { buzz(view, false); dlMax += 1; Downloads.setMaxParallel(dlCtx, dlMax) }
+                    }
                     Spacer(Modifier.height(28.dp))
                     SettingAction("فتح ملف فيديو", onOpenFile)
                     Spacer(Modifier.height(10.dp))
@@ -1747,9 +1757,9 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     val store = remember { Store(ctx) }
     var folders by remember { mutableStateOf(listOf<String>()) }
     // التبويبات: "" = كل الفيديوهات، وبعدها مجلد مجلد
-    val lists = remember(folders) { listOf(DL_KEY, "") + folders }
+    val lists = remember(folders) { listOf(BR_KEY, DL_KEY, "") + folders }
     var favs by remember { mutableStateOf(store.favs()) }
-    var tab by remember { mutableStateOf(1) }
+    var tab by remember { mutableStateOf(2) }
     var channels by remember { mutableStateOf(listOf<Channel>()) }
     var loading by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf("") }
@@ -1883,8 +1893,8 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     // حالة الشبكة هنا فوق عشان ترجع لنفس المكان بعد الخروج من القناة
     fun gridFor(name: String) = listGrids.getOrPut(name) { LazyGridState() }
     // الصفحة i = القائمة i (كل قائمة صفحة حقيقية، والسحب بينها حي)
-    val pager = rememberPagerState(initialPage = 1, pageCount = { lists.size })
-    var mainTab by remember { mutableStateOf(1) }
+    val pager = rememberPagerState(initialPage = 2, pageCount = { lists.size })
+    var mainTab by remember { mutableStateOf(2) }
     LaunchedEffect(tab) {
         if (tab >= 0) mainTab = tab
         val target = tab
@@ -1949,7 +1959,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
             val cp = pager.settledPage
             for (pg in listOf(cp, cp - 1, cp + 1)) {
                 val name = lists.getOrNull(pg) ?: continue
-                if (name == DL_KEY) continue
+                if (name == DL_KEY || name == BR_KEY) continue
                 if (pg == cp || listChannels[name] == null) {
                     listChannels[name] = withContext(Dispatchers.IO) { loadVideos(ctx, name) }
                 }
@@ -2289,6 +2299,10 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                         }, userScrollEnabled = false, beyondViewportPageCount = 1) { page ->
                         val isFavPage = false
                         val listName = lists.getOrNull(page) ?: ""
+                        if (listName == BR_KEY) {
+                            BrowserPage(hh)
+                            return@HorizontalPager
+                        }
                         if (listName == DL_KEY) {
                             DownloadsPage(hh) { ch -> start(ch, null) }
                             return@HorizontalPager
@@ -2419,7 +2433,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                             val sideW = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp / 2).dp
                             Spacer(Modifier.width(sideW))
                             lists.forEachIndexed { i, u ->
-                                val label = if (u == DL_KEY) "التنزيلات" else if (u.isEmpty()) "كل الفيديوهات" else u
+                                val label = if (u == BR_KEY) "المتصفح" else if (u == DL_KEY) "التنزيلات" else if (u.isEmpty()) "كل الفيديوهات" else u
                                 Chip(label.take(24), { (1f - kotlin.math.abs(pagePos() - i)).coerceIn(0f, 1f) },
                                     Modifier.onGloballyPositioned { val o = Offset(it.positionInParent().x, it.size.width.toFloat()); if (chipPos[i] != o) chipPos[i] = o }) { tab = i }
                             }

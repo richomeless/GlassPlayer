@@ -239,6 +239,7 @@ class BrowserActivity : ComponentActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (!urlBar.hasFocus()) urlBar.setText(url ?: "")
+                BrowserHistory.add(applicationContext, view.title, url)
                 scan()
             }
 

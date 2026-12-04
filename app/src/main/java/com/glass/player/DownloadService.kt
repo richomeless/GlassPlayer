@@ -44,7 +44,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ConcurrentSkipListSet
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -59,7 +59,7 @@ private val NAME_EXTS = VIDEO_EXTS + setOf("m3u8", "m3u", "mpd", "php", "html", 
 
 // ───────────── حالة التنزيلات المشتركة بين الخدمة والواجهة ─────────────
 class DlItem(val id: Long, val name: String, val url: String) {
-    var state by androidx.compose.runtime.mutableIntStateOf(0)      // 0 بالانتظار، 1 جاري، 2 تم، 3 فشل، 4 ملغي
+    var state by androidx.compose.runtime.mutableIntStateOf(0)      // 0 بالانتظار، 1 جاري، 2 تم، 3 فشل، 4 ملغي، 5 متوقف مؤقتاً
     var pct by androidx.compose.runtime.mutableIntStateOf(0)        // -1 = غير معروف
     var bytes by androidx.compose.runtime.mutableLongStateOf(0L)
     var total by androidx.compose.runtime.mutableLongStateOf(0L)    // 0 = غير معروف
@@ -94,6 +94,10 @@ object Downloads {
             }
         }
     }
+
+    // عدد التنزيلات المتزامنة (1..10، المبدئي 3)
+    fun maxParallel(ctx: Context): Int = prefs(ctx).getInt("dl_max", 3).coerceIn(1, 10)
+    fun setMaxParallel(ctx: Context, n: Int) { prefs(ctx).edit().putInt("dl_max", n.coerceIn(1, 10)).apply() }
 
     fun add(name: String, url: String): DlItem {
         val it = DlItem(nextId++, name, url)
@@ -142,7 +146,12 @@ fun fmtSize(n: Long): String = when {
     else -> String.format(Locale.US, "%d KB", n / 1024)
 }
 
-private class DlJob(val name: String, val url: String, val item: DlItem)
+private class DlJob(val name: String, val url: String, val item: DlItem) {
+    @Volatile var row: Uri? = null
+    @Volatile var tmp: java.io.File? = null
+    @Volatile var tmp2: java.io.File? = null
+    @Volatile var hasSlot = false
+}
 private class KeyInfo(val uri: String, val iv: ByteArray?)
 private class Seg(val url: String, val range: String?, val seq: Long, val key: KeyInfo?)
 private class MediaPl(val segs: List<Seg>, val initSeg: Seg?, val live: Boolean)
@@ -151,16 +160,14 @@ private class MediaPl(val segs: List<Seg>, val initSeg: Seg?, val live: Boolean)
 // (تظهر مباشرة في مكتبة التطبيق والمعرض). التحميل متسلسل: واحد واحد، مع إشعار تقدم وزر إلغاء.
 class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val queue = ConcurrentLinkedQueue<DlJob>()
     private val main = Handler(Looper.getMainLooper())
-    private var worker: Job? = null
     private var started = false
-    @Volatile private var curRow: Uri? = null
-    @Volatile private var curUrl = ""
-    @Volatile private var curItem: DlItem? = null
-    @Volatile private var curJob: Job? = null
-    @Volatile private var curTmp: java.io.File? = null
-    @Volatile private var curTmp2: java.io.File? = null
+    // كل التنزيلات الحية (منتظرة أو جارية أو متوقفة) ومهامها؛ ونحدّد كم واحد يشتغل بنفس اللحظة من الإعدادات
+    private val active = ConcurrentHashMap<Long, DlJob>()
+    private val jobs = ConcurrentHashMap<Long, Job>()
+    private val waiting = ConcurrentSkipListSet<Long>()
+    private val slotLock = Any()
+    private var slotsUsed = 0
     private var doneId = 5000
 
     companion object {
@@ -186,62 +193,74 @@ class DownloadService : Service() {
         if (intent?.action == ACT_CANCEL) {
             val id = intent.getLongExtra("id", -1L)
             if (id >= 0L) {
-                // إلغاء تنزيل واحد: الشغّال نقطع مهمته، والمنتظر نشيله من الدور
-                val q = queue.firstOrNull { it.item.id == id }
-                if (q != null) { queue.remove(q); q.item.state = 4 }
-                else if (curItem?.id == id) curJob?.cancel()
+                // إلغاء تنزيل واحد (جاري أو منتظر أو متوقف)
+                jobs[id]?.cancel()
+                active.remove(id)?.item?.let { it.state = 4; it.speed = 0L; it.note = "" }
             } else {
                 // إلغاء الكل (زر الإشعار)
-                queue.forEach { it.item.state = 4 }
-                queue.clear()
-                worker?.cancel()
+                jobs.values.forEach { it.cancel() }
+                active.values.forEach { it.item.state = 4; it.item.speed = 0L; it.item.note = "" }
+                active.clear()
                 toast("تم إلغاء التحميل")
             }
-            if (worker == null) finishIfIdle()
+            finishIfIdle()
             return START_NOT_STICKY
         }
         val url = intent?.getStringExtra("url") ?: ""
         val name = intent?.getStringExtra("name") ?: "video"
         if (url.isBlank()) { finishIfIdle(); return START_NOT_STICKY }
-        if (url == curUrl || queue.any { it.url == url }) {
+        if (active.values.any { it.url == url }) {
             toast("هذا الفيديو قيد التحميل أصلاً")
         } else {
-            queue.add(DlJob(name, url, Downloads.add(name, url)))
+            val j = DlJob(name, url, Downloads.add(name, url))
+            active[j.item.id] = j
+            jobs[j.item.id] = scope.launch {
+                try { runOne(j) } finally {
+                    active.remove(j.item.id); jobs.remove(j.item.id)
+                    withContext(NonCancellable + Dispatchers.Main) { finishIfIdle() }
+                }
+            }
             toast("بدأ التحميل… تابعه من تبويب التنزيلات")
         }
-        ensureWorker()
         return START_NOT_STICKY
     }
 
     private fun finishIfIdle() {
-        if (worker == null && queue.isEmpty()) {
+        if (active.isEmpty()) {
             started = false
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
 
-    private fun ensureWorker() {
-        if (worker != null) return
-        worker = scope.launch {
-            val me = currentCoroutineContext()[Job]
-            try {
-                while (true) {
-                    val j = queue.poll() ?: break
-                    val child = launch { runOne(j) }
-                    curJob = child
-                    child.join()
-                    curJob = null
-                }
-            } finally {
-                withContext(NonCancellable + Dispatchers.Main) {
-                    if (worker === me) {
-                        worker = null
-                        if (queue.isEmpty()) finishIfIdle() else ensureWorker()
-                    }
-                }
+    // ───────────── الجدولة: كم تنزيل يشتغل بنفس اللحظة ─────────────
+
+    private suspend fun acquire(j: DlJob) {
+        val id = j.item.id
+        while (true) {
+            if (j.item.state == 5) { waiting.remove(id); delay(250); continue }   // متوقف مؤقتاً: ما ياخذ مكان
+            waiting.add(id)
+            val ok = synchronized(slotLock) {
+                if (slotsUsed < Downloads.maxParallel(applicationContext) && waiting.first() == id) { slotsUsed++; true } else false
             }
+            if (ok) { waiting.remove(id); j.hasSlot = true; return }
+            delay(200)
         }
+    }
+
+    private fun release(j: DlJob) {
+        synchronized(slotLock) { if (j.hasSlot) { j.hasSlot = false; slotsUsed-- } }
+    }
+
+    // نقطة التوقف: لو المستخدم أوقف التنزيل نفك مكانه وننتظر الاستكمال، وبعدها ناخذ مكان من جديد
+    private suspend fun gate(j: DlJob) {
+        if (j.item.state != 5) return
+        release(j)
+        j.item.speed = 0L
+        while (j.item.state == 5) delay(250)
+        j.item.state = 0
+        acquire(j)
+        j.item.state = 1
     }
 
     override fun onDestroy() {
@@ -278,8 +297,16 @@ class DownloadService : Service() {
         val now = System.currentTimeMillis()
         if (!force && now - lastProg < 500) return
         lastProg = now
-        val extra = if (queue.isEmpty()) "" else "  •  +${queue.size} بالانتظار"
-        getSystemService(NotificationManager::class.java).notify(NID_FG, progNotif(name, pct, indeterminate, sub + extra))
+        val run = active.values.filter { it.item.state == 1 }
+        val waitN = active.values.count { it.item.state == 0 }
+        val extra = if (waitN == 0) "" else "  •  +$waitN بالانتظار"
+        val n = if (run.size > 1) {
+            val ps = run.map { it.item.pct }.filter { it >= 0 }
+            val avg = if (ps.isEmpty()) 0 else ps.sum() / ps.size
+            val sp = run.sumOf { it.item.speed }
+            progNotif("تحميل ${run.size} فيديوهات", avg, ps.isEmpty(), (if (sp > 0L) "${fmtSize(sp)}/s" else "") + extra)
+        } else progNotif(name, pct, indeterminate, sub + extra)
+        getSystemService(NotificationManager::class.java).notify(NID_FG, n)
     }
 
     private fun notifyDone(name: String, uri: Uri, mime: String) {
@@ -315,40 +342,40 @@ class DownloadService : Service() {
     // ───────────── تنفيذ التحميل ─────────────
 
     private suspend fun runOne(j: DlJob) {
-        curRow = null
-        curUrl = j.url
-        curItem = j.item
-        j.item.state = 1
-        j.item.note = "جاري الاتصال…"
+        j.item.state = if (j.item.state == 5) 5 else 0
+        j.item.note = ""
         try {
+            acquire(j)
+            j.item.state = 1
+            j.item.note = "جاري الاتصال…"
             progress(j.name, 0, true, "جاري الاتصال…", force = true)
             val r = doDownload(j)
             trace("DL done name=${r.third} mime=${r.second}")
             contentResolver.update(r.first, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
-            curRow = null
+            j.row = null
             val size = try { contentResolver.openFileDescriptor(r.first, "r")?.use { it.statSize } ?: j.item.bytes } catch (_: Throwable) { j.item.bytes }
             Downloads.finished(applicationContext, j.item, r.first, r.third, size)
             describeFile(r.first)
             notifyDone(r.third, r.first, r.second)
             toast("تم الحفظ في Movies/GlassPlayer")
         } catch (e: CancellationException) {
-            discard()
+            discard(j)
             j.item.state = 4; j.item.speed = 0L; j.item.note = ""
             throw e
         } catch (e: Throwable) {
-            discard()
+            discard(j)
             val msg = e.message ?: e.javaClass.simpleName
             trace("DL fail", e)
             j.item.state = 3; j.item.speed = 0L; j.item.note = msg
             toast("فشل التحميل: $msg")
             notifyFail(j.name, msg)
         } finally {
-            curUrl = ""
-            curItem = null
-            try { curTmp?.delete() } catch (_: Throwable) {}
-            curTmp = null
-            try { curTmp2?.delete() } catch (_: Throwable) {}
-            curTmp2 = null
+            waiting.remove(j.item.id)
+            release(j)
+            try { j.tmp?.delete() } catch (_: Throwable) {}
+            j.tmp = null
+            try { j.tmp2?.delete() } catch (_: Throwable) {}
+            j.tmp2 = null
         }
     }
 
@@ -373,9 +400,9 @@ class DownloadService : Service() {
         }
     }
 
-    private fun discard() {
-        curRow?.let { try { contentResolver.delete(it, null, null) } catch (_: Throwable) {} }
-        curRow = null
+    private fun discard(j: DlJob) {
+        j.row?.let { try { contentResolver.delete(it, null, null) } catch (_: Throwable) {} }
+        j.row = null
     }
 
     private fun createRow(displayName: String, mime: String): Uri {
@@ -448,20 +475,43 @@ class DownloadService : Service() {
         trace("DIRECT ext=$ext mime=$mime total=$total")
         val name = fileName(j.name, ext)
         val uri = createRow(name, mime)
-        curRow = uri
+        j.row = uri
         var got = 0L
-        contentResolver.openOutputStream(uri)!!.use { o ->
-            val buf = ByteArray(256 * 1024)
-            while (true) {
-                val r = ins.read(buf)
-                if (r < 0) break
-                o.write(buf, 0, r)
-                got += r
-                currentCoroutineContext().ensureActive()
-                Downloads.track(j.item, got, if (total > 0) total else 0L, if (total > 0) (got * 100 / total).toInt() else -1)
-                if (total > 0) progress(j.name, (got * 100 / total).toInt(), false, "${mb(got)} / ${mb(total)}")
-                else progress(j.name, 0, true, mb(got))
+        var cur = c
+        var inp: InputStream = ins
+        try {
+            contentResolver.openOutputStream(uri)!!.use { o ->
+                val buf = ByteArray(256 * 1024)
+                while (true) {
+                    val r = inp.read(buf)
+                    if (r < 0) break
+                    o.write(buf, 0, r)
+                    got += r
+                    currentCoroutineContext().ensureActive()
+                    Downloads.track(j.item, got, if (total > 0) total else 0L, if (total > 0) (got * 100 / total).toInt() else -1)
+                    if (total > 0) progress(j.name, (got * 100 / total).toInt(), false, "${mb(got)} / ${mb(total)}")
+                    else progress(j.name, 0, true, mb(got))
+                    // إيقاف مؤقت: نقطع الاتصال (عشان السيرفر ما يقطعه علينا) وبعد الاستكمال نكمل من نفس البايت
+                    if (j.item.state == 5) {
+                        try { cur.disconnect() } catch (_: Throwable) {}
+                        gate(j)
+                        j.item.note = "جاري الاستكمال…"
+                        cur = open(j.url, "bytes=$got-")
+                        inp = BufferedInputStream(cur.inputStream, 1 shl 16)
+                        if (cur.responseCode != 206) {
+                            // السيرفر ما يدعم الاستكمال: نقرأ ونتجاهل اللي نزل
+                            var skip = got
+                            while (skip > 0L) {
+                                val sk = inp.skip(skip)
+                                if (sk > 0L) skip -= sk else if (inp.read() < 0) break else skip--
+                            }
+                        }
+                        j.item.note = ""
+                    }
+                }
             }
+        } finally {
+            if (cur !== c) try { cur.disconnect() } catch (_: Throwable) {}
         }
         if (total > 0 && got < total) throw IOException("انقطع التحميل قبل ما يكتمل")
         return Triple(uri, mime, name)
@@ -537,9 +587,9 @@ class DownloadService : Service() {
 
         val t0 = System.currentTimeMillis()
         val tmp = java.io.File(cacheDir, "dl_${t0}.part")
-        curTmp = tmp
+        j.tmp = tmp
         val out = java.io.File(cacheDir, "dl_${t0}.mp4")
-        curTmp2 = out
+        j.tmp2 = out
 
         val keys = ConcurrentHashMap<String, ByteArray>()
         suspend fun load(s: Seg): ByteArray {
@@ -582,6 +632,7 @@ class DownloadService : Service() {
                     done++
                     Downloads.track(j.item, bytes, if (done >= 3) bytes * total / done else 0L, done * 100 / total, estimated = true)
                     progress(j.name, done * 100 / total, false, "$done/$total  •  ${mb(bytes)}")
+                    gate(j)   // إيقاف مؤقت (الشرائح الجاهزة تنتظر والباقي يوقف)
                 }
             }
         }
@@ -599,22 +650,22 @@ class DownloadService : Service() {
         if (!ok) {
             if (fmp4) {
                 toast("ما قدرت أحوّله، انحفظ بصيغته الأصلية ($remuxWhy)")
-                return saveTmp(tmp, fileName(j.name, "mp4"), "video/mp4")
+                return saveTmp(j, tmp, fileName(j.name, "mp4"), "video/mp4")
             }
             toast("ما قدرت أحوّله لـ mp4، انحفظ بصيغة ts ($remuxWhy)")
-            return saveTmp(tmp, fileName(j.name, "ts"), "video/mp2t")
+            return saveTmp(j, tmp, fileName(j.name, "ts"), "video/mp2t")
         }
         j.item.note = "جاري الحفظ…"
         progress(j.name, 100, true, "جاري الحفظ…", force = true)
-        val r = saveTmp(out, fileName(j.name, "mp4"), "video/mp4")
+        val r = saveTmp(j, out, fileName(j.name, "mp4"), "video/mp4")
         val t3 = System.currentTimeMillis()
         toast("تحميل ${(t1 - t0) / 1000}ث • تحويل ${(t2 - t1) / 1000}ث • حفظ ${(t3 - t2) / 1000}ث")
         return r
     }
 
-    private fun saveTmp(tmp: java.io.File, name: String, mime: String): Triple<Uri, String, String> {
+    private fun saveTmp(j: DlJob, tmp: java.io.File, name: String, mime: String): Triple<Uri, String, String> {
         val uri = createRow(name, mime)
-        curRow = uri
+        j.row = uri
         tmp.inputStream().use { i -> contentResolver.openOutputStream(uri)!!.use { o -> i.copyTo(o, 1 shl 20) } }
         return Triple(uri, mime, name)
     }
@@ -640,7 +691,10 @@ class DownloadService : Service() {
 
     // تحويل TS / fMP4 إلى MP4 عادي بدون إعادة ترميز (MediaExtractor + MediaMuxer). يدعم H.264 / H.265 / AAC.
     // يرجّع true فقط لو الملف الناتج انفتح وفحصناه (فيه فيديو وله مدة منطقية)
-    @Volatile private var remuxWhy = ""
+    private val remuxWhyTl = ThreadLocal<String>()
+    private var remuxWhy: String
+        get() = remuxWhyTl.get() ?: ""
+        set(v) { remuxWhyTl.set(v) }
     private fun fail(why: String): Boolean { remuxWhy = why; return false }
 
     private fun remuxToMp4(src: java.io.File, dst: java.io.File): Boolean {
