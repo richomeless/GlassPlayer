@@ -68,6 +68,8 @@ class DlItem(val id: Long, val name: String, val url: String) {
     var note by androidx.compose.runtime.mutableStateOf("")         // المرحلة أو سبب الفشل
     var uri by androidx.compose.runtime.mutableStateOf("")          // رابط الملف بعد الاكتمال
     var doneAt by androidx.compose.runtime.mutableLongStateOf(0L)
+    var fileName by androidx.compose.runtime.mutableStateOf("")     // اسم الملف النهائي مع الامتداد
+    var durMs by androidx.compose.runtime.mutableLongStateOf(0L)    // مدة الفيديو
     var lastBytes = 0L
     var lastT = 0L
     var lastUi = 0L
@@ -90,6 +92,8 @@ object Downloads {
                 val it = DlItem(nextId++, f[0], "")
                 it.uri = f[1]; it.bytes = f[2].toLongOrNull() ?: 0L; it.total = it.bytes
                 it.doneAt = f[3].toLongOrNull() ?: 0L; it.state = 2; it.pct = 100
+                it.fileName = f[4]
+                it.durMs = f.getOrNull(5)?.toLongOrNull() ?: 0L
                 items.add(it)
             }
         }
@@ -108,14 +112,41 @@ object Downloads {
     private fun save(ctx: Context) {
         val done = items.filter { it.state == 2 && it.uri.isNotEmpty() }.take(200)
         prefs(ctx).edit().putString("dl_hist", done.joinToString("\n") {
-            "${it.name.replace("\t", " ").replace("\n", " ")}\t${it.uri}\t${it.bytes}\t${it.doneAt}\t"
+            "${it.name.replace("\t", " ").replace("\n", " ")}\t${it.uri}\t${it.bytes}\t${it.doneAt}\t${it.fileName.replace("\t", " ").replace("\n", " ")}\t${it.durMs}"
         }).apply()
     }
 
     fun finished(ctx: Context, it: DlItem, uri: Uri, finalName: String, size: Long) {
         it.uri = uri.toString(); it.bytes = size; it.total = size; it.pct = 100
         it.doneAt = System.currentTimeMillis(); it.speed = 0L; it.note = ""; it.state = 2
+        it.fileName = finalName
+        it.durMs = readDur(ctx, uri)
         save(ctx)
+    }
+
+    private fun readDur(ctx: Context, uri: Uri): Long = try {
+        val r = android.media.MediaMetadataRetriever()
+        try {
+            r.setDataSource(ctx, uri)
+            r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } finally { r.release() }
+    } catch (_: Throwable) { 0L }
+
+    // تنزيلات قديمة (قبل هذي النسخة) ما عندها اسم بالامتداد ولا مدة: نجيبها من الملف مرة وحدة
+    suspend fun ensureMeta(ctx: Context, it: DlItem) {
+        if (it.state != 2 || it.uri.isEmpty() || (it.fileName.isNotEmpty() && it.durMs > 0L)) return
+        withContext(Dispatchers.IO) {
+            val u = Uri.parse(it.uri)
+            if (it.fileName.isEmpty()) {
+                try {
+                    ctx.contentResolver.query(u, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) it.fileName = c.getString(0) ?: ""
+                    }
+                } catch (_: Throwable) {}
+            }
+            if (it.durMs <= 0L) it.durMs = readDur(ctx, u)
+            save(ctx)
+        }
     }
 
     // إزالة من القائمة فقط (الملف نفسه يبقى بالمعرض)
@@ -710,13 +741,15 @@ class DownloadService : Service() {
             //  كانت تنقلب سالبة وتتصفّر فيخرب الملف. نعتمد أصغر وقت بين المسارات.)
             val keep = ArrayList<Int>()
             val audioTr = HashSet<Int>()
+            val aacTr = HashSet<Int>()
             val firstT = HashMap<Int, Long>()
             var hasVideo = false
             for (i in 0 until ex.trackCount) {
                 val f = ex.getTrackFormat(i)
                 val mt = f.getString(android.media.MediaFormat.KEY_MIME) ?: continue
-                val isV = mt == "video/avc" || mt == "video/hevc"
-                val isA = mt == "audio/mp4a-latm"
+                // AV1 (4K من يوتيوب وغيره) وVP9 وOpus ندخلهم بعد: قبل كان أي مسار غير H.264/H.265/AAC يوقف التحويل ويحفظ الملف خام
+                val isV = mt == "video/avc" || mt == "video/hevc" || mt == "video/av01" || mt == "video/x-vnd.on2.vp9"
+                val isA = mt == "audio/mp4a-latm" || mt == "audio/opus"
                 // صوت أو فيديو بصيغة ما يدعمها mp4: ما نحوّل عشان ما نفقد الصوت أو الصورة بصمت
                 if ((mt.startsWith("audio/") && !isA) || (mt.startsWith("video/") && !isV)) return fail("track "+mt+" unsupported")
                 if (!isV && !isA) continue
@@ -730,7 +763,7 @@ class DownloadService : Service() {
                 if (t0 < 0L) { if (isV) return fail("video has no samples") else continue }
                 keep.add(i)
                 firstT[i] = t0
-                if (isA) audioTr.add(i) else hasVideo = true
+                if (isA) { audioTr.add(i); if (mt == "audio/mp4a-latm") aacTr.add(i) } else hasVideo = true
             }
             if (!hasVideo) return fail("no video track found")
             val base = firstT.values.minOrNull() ?: 0L
@@ -744,7 +777,7 @@ class DownloadService : Service() {
                 val f = ex.getTrackFormat(i)
                 if (i in audioTr) {
                     // بعض ملفات TS ما تعطي إعدادات AAC: نبنيها من معدل العينات وعدد القنوات
-                    if (!f.containsKey("csd-0")) {
+                    if (i in aacTr && !f.containsKey("csd-0")) {
                         val rates = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000)
                         val idx = rates.indexOf(f.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE))
                         if (idx < 0) return fail("bad aac sample rate")
@@ -753,7 +786,8 @@ class DownloadService : Service() {
                         f.setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(byteArrayOf((cfg shr 8).toByte(), (cfg and 0xFF).toByte())))
                     }
                 } else {
-                    if (!f.containsKey("csd-0")) return fail("video missing csd-0")
+                    val vm = f.getString(android.media.MediaFormat.KEY_MIME) ?: ""
+                    if ((vm == "video/avc" || vm == "video/hevc") && !f.containsKey("csd-0")) return fail("video missing csd-0")
                     if (f.containsKey(android.media.MediaFormat.KEY_ROTATION)) {
                         try { m.setOrientationHint(f.getInteger(android.media.MediaFormat.KEY_ROTATION)) } catch (_: Throwable) {}
                     }
@@ -803,7 +837,7 @@ class DownloadService : Service() {
                         last[tr] = t
                     }
                     val key = (ex.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC) != 0
-                    val adts = tr in audioTr && n >= 7 && (buf.get(0).toInt() and 0xFF) == 0xFF && (buf.get(1).toInt() and 0xF0) == 0xF0
+                    val adts = tr in aacTr && n >= 7 && (buf.get(0).toInt() and 0xFF) == 0xFF && (buf.get(1).toInt() and 0xF0) == 0xF0
                     if (tr in audioTr && !aacLogged) {
                         aacLogged = true
                         val hb = StringBuilder()
@@ -858,7 +892,7 @@ class DownloadService : Service() {
             }
             if (samples == 0) return fail("no samples written")
             // لو الصوت بقي عينات مجمّعة وما قدرنا نقسمها (عدد العينات أقل بكثير من المتوقع) ما نعتمد الملف
-            if (audioEnd > 0L) {
+            if (audioEnd > 0L && aacTr.isNotEmpty()) {
                 val expect = audioEnd / (1_000_000L * 1024L / (rateOf.values.firstOrNull() ?: 44100).toLong())
                 if (audioFrames * 3L < expect) return fail("audio samples aggregated $audioFrames/$expect")
             }
