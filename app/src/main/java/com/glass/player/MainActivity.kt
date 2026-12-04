@@ -2291,6 +2291,8 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                             // وأي سحب مائل (حتى لو مال الإصبع) يعتبر تمرير عمودي للقائمة
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                // صفحة المتصفح: السحب الأفقي للموقع نفسه، والتنقل منها يكون من الشرائح فوق
+                                if (pager.currentPage == 0 && !pager.isScrollInProgress) return@awaitEachGesture
                                 // لو الصفحة تكمل انزلاقها من سحبة سابقة نمسكها بإصبعنا، وغير كذا (ضغط شريحة) نتجاهل
                                 var caught = false
                                 if (pager.isScrollInProgress) {

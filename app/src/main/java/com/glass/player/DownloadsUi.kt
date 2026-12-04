@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -82,9 +81,6 @@ fun DownloadsPage(hh: Dp, onPlay: (Channel) -> Unit) {
 private fun DlRow(d: DlItem, onPlay: () -> Unit, onToggle: () -> Unit, onAction: () -> Unit) {
     val pal = LocalPal.current
     val active = d.state == 0 || d.state == 1
-    val ctx = LocalContext.current
-    // اسم الملف بالامتداد والمدة للتنزيلات القديمة اللي ما عندها
-    LaunchedEffect(d.id, d.state) { Downloads.ensureMeta(ctx.applicationContext, d) }
     val base = Modifier.fillMaxWidth()
     Row(
         (if (d.state == 2) base.liveGlass(18.dp, onPlay) else base.glass(18.dp))
@@ -92,16 +88,7 @@ private fun DlRow(d: DlItem, onPlay: () -> Unit, onToggle: () -> Unit, onAction:
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            val fn = d.fileName
-            if (d.state == 2 && fn.contains('.')) {
-                // الامتداد يبقى ظاهر دايماً بالنهاية، والاسم هو اللي ينقص لو طويل
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(cleanName(fn.substringBeforeLast('.')), color = pal.text, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    Text("\u200E." + fn.substringAfterLast('.'), color = pal.text, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, softWrap = false)
-                }
-            } else Text(cleanName(d.name), color = pal.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(cleanName(d.name), color = pal.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))
             Text(dlStatus(d), color = pal.textDim, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (d.state == 1 || d.state == 5) {
@@ -137,25 +124,7 @@ private fun dlStatus(d: DlItem): String = when (d.state) {
         }
     }
     5 -> "متوقف مؤقتاً  •  " + (if (d.pct >= 0) "${d.pct}%  •  " else "") + fmtSize(d.bytes) + (if (d.total > 0L) " / ${if (d.estimated) "~" else ""}${fmtSize(d.total)}" else "")
-    2 -> listOfNotNull(
-        if (d.durMs > 0L) fmtDur(d.durMs) else null,
-        fmtSize(d.bytes),
-        if (d.doneAt > 0L) fmtDay(d.doneAt) else null
-    ).joinToString("  •  ")
+    2 -> fmtSize(d.bytes) + (if (d.doneAt > 0L) "  •  " + SimpleDateFormat("d/M  HH:mm", Locale.US).format(Date(d.doneAt)) else "")
     3 -> "فشل: ${d.note}"
     else -> "ملغي"
-}
-
-// اليوم / أمس / التاريخ، مع الوقت
-private fun fmtDay(t: Long): String {
-    fun key(c: Calendar) = c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR)
-    val c = Calendar.getInstance().apply { timeInMillis = t }
-    val today = key(Calendar.getInstance())
-    val yest = key(Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) })
-    val time = SimpleDateFormat("HH:mm", Locale.US).format(Date(t))
-    return when (key(c)) {
-        today -> "اليوم  $time"
-        yest -> "أمس  $time"
-        else -> SimpleDateFormat("d/M/yyyy  HH:mm", Locale.US).format(Date(t))
-    }
 }
