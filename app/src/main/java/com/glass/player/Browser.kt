@@ -453,13 +453,8 @@ class BrowserController(private val act: Activity) {
         val ticks = WebScrollTicks(act.resources.displayMetrics.density)
         w.setOnScrollChangeListener { v, _, y, _, oy ->
             if (resumed) ticks.onScroll(v as WebView, y, oy)
-            if (t === tab && !t.home) {
-                // الهيدر يختفي بحركة سلسة لما تنزل بالصفحة، ويرجع لما تطلع شوي أو توصل لأعلى الصفحة (والصفحة نفسها تتحرك معه فما يبقى فراغ)
-                val d = (y - oy).toFloat()
-                if (y <= dp(8)) { scrollAcc = 0f; headerHidden = false }
-                else if (d > 0f) { scrollAcc = scrollAcc.coerceAtLeast(0f) + d; if (scrollAcc > dp(40)) headerHidden = true }
-                else if (d < 0f) { scrollAcc = scrollAcc.coerceAtMost(0f) + d; if (scrollAcc < -dp(24)) headerHidden = false }
-            }
+            // الهيدر وشريط الرابط ثابتان والصفحة تحتهما بحجم ثابت: تغيير حجم الصفحة أثناء التمرير هو اللي كان يسبب الرقص والسواد
+            if (t === tab) { scrollAcc = 0f; headerHidden = false }
         }
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
