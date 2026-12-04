@@ -294,17 +294,6 @@ private fun BoxScope.VideoFab(br: BrowserController, parent: IntSize, topPx: Flo
     }
 }
 
-// زر التبويبات: مربع صغير فيه عدد التبويبات المفتوحة
-@Composable
-private fun TabsBtn(n: Int, onClick: () -> Unit) {
-    val pal = LocalPal.current
-    Box(Modifier.size(44.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(22.dp).border(1.8.dp, pal.text, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
-            Text(n.toString(), color = pal.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
 // شبكة التبويبات المفتوحة (بطاقات مستطيلة مثل كروم): اختيار، إغلاق، أو تبويب جديد
 @Composable
 private fun TabsOverlay(hh: Dp, br: BrowserController, onClose: () -> Unit) {
