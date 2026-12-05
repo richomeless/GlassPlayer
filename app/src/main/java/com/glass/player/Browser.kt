@@ -106,7 +106,7 @@ class VideoHit(val url: String, @Volatile var kind: String) {
     @Volatile var thumb: Bitmap? = null
 
     // 0 = عادي، 1 = قصير (غالباً إعلان)، 2 = إعلان محتمل من الرابط
-    fun rank(): Int = if (ad) 2 else if (durMs in 0..40_000L) 1 else 0
+    fun rank(): Int = if (ad) 2 else if (durMs in 0..30_000L) 1 else 0
 
     // الجودة بالارتفاع (1080، 2160...): من الفحص نفسه لو عرفناها، وإلا نخمنها من اسم الرابط (1080p، 4k، 2k). 0 = ما نعرف
     fun quality(): Int {
@@ -453,8 +453,19 @@ class BrowserController(private val act: Activity) {
         val ticks = WebScrollTicks(act.resources.displayMetrics.density)
         w.setOnScrollChangeListener { v, _, y, _, oy ->
             if (resumed) ticks.onScroll(v as WebView, y, oy)
-            // الهيدر وشريط الرابط ثابتان والصفحة تحتهما بحجم ثابت: تغيير حجم الصفحة أثناء التمرير هو اللي كان يسبب الرقص والسواد
-            if (t === tab) { scrollAcc = 0f; headerHidden = false }
+            // الهيدر ينسحب لفوق لما تنزل بالصفحة، ويرجع لما تطلع لفوق أو توصل أول الصفحة.
+            // حجم الصفحة ثابت دايماً (بس مكانها يتحرك) فما في إعادة ترتيب ولا وميض أسود
+            if (t === tab) {
+                val dy = (y - oy).toFloat()
+                val dn = act.resources.displayMetrics.density
+                if (y <= 2) { scrollAcc = 0f; headerHidden = false }
+                else if (dy != 0f && !editing) {
+                    if ((dy > 0f) != (scrollAcc > 0f)) scrollAcc = 0f
+                    scrollAcc += dy
+                    if (scrollAcc > 36f * dn) { if (!headerHidden) headerHidden = true; scrollAcc = 36f * dn }
+                    else if (scrollAcc < -18f * dn) { if (headerHidden) headerHidden = false; scrollAcc = -18f * dn }
+                }
+            }
         }
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
@@ -521,6 +532,10 @@ class BrowserController(private val act: Activity) {
         w.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, p: Int) { t.progress = p }
             override fun onReceivedTitle(view: WebView, title: String?) { t.title = title ?: "" }
+            override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
+                val u = view.url ?: return
+                if (icon != null) Favicons.put(act, Favicons.hostOf(u), icon)
+            }
             // نمنع النوافذ المنبثقة (الإعلانات)
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean = false
 
@@ -739,7 +754,7 @@ class BrowserController(private val act: Activity) {
         val hit = synchronized(t.hits) {
             val e = t.hits[url]
             if (e != null) e
-            else if (t.hits.size >= 80) return
+            else if (t.hits.size >= 250) return
             else {
                 created = true
                 VideoHit(url, kind).also {
@@ -753,8 +768,33 @@ class BrowserController(private val act: Activity) {
         if (created) {
             hit.ad = isAdUrl(url)
             uiRefresh()
-            pool.execute { probe(hit) }
+            pool.execute { probe(hit); if (hit.ok) discoverHigher(t, hit) }
         } else uiRefresh()
+    }
+
+    // أحياناً الصفحة تحمّل بس نسخة 240 وباقي الجودات (480/720/1080...) ما تنطلب إلا لو غيّرت الجودة.
+    // لو رقم الجودة موجود بالرابط (240p أو _240 أو /240/) نجرّب نفس الرابط بجودات أعلى ونضيف اللي يشتغل
+    private val qualRx = Regex("(?<![0-9a-zA-Z])(2160|1440|1080|720|480|360|240)(p?)(?![0-9a-zA-Z])")
+    private val qualList = listOf(2160, 1440, 1080, 720, 480)
+
+    private fun discoverHigher(t: BTab, h: VideoHit) {
+        try {
+            if (h.kind == "DASH") return
+            val clean = h.url.substringBefore('#')
+            val qi = clean.indexOf('?').let { if (it < 0) clean.length else it }
+            val path = clean.substring(0, qi)
+            val query = clean.substring(qi)
+            // نشتغل على آخر رقم جودة بالمسار (غالباً اسم الملف/المجلد)
+            val m = qualRx.findAll(path).lastOrNull() ?: return
+            val cur = m.groupValues[1].toInt()
+            for (q in qualList) {
+                if (q <= cur) continue
+                val u = path.replaceRange(m.range, q.toString() + m.groupValues[2]) + query
+                if (u == h.url) continue
+                val exists = synchronized(t.hits) { t.hits.containsKey(u) }
+                if (!exists) addHit(t, u, -1L, false, "", h.ref)
+            }
+        } catch (_: Throwable) {}
     }
 
     private val scanJs = "(function(){var r=[];function a(u,d){if(u&&u.indexOf('http')===0)r.push([u,(isFinite(d)&&d>0)?d:-1]);}" +
@@ -936,8 +976,12 @@ class BrowserController(private val act: Activity) {
     private fun visible(t: BTab = tab): List<VideoHit> {
         val all = synchronized(t.hits) { t.hits.values.toList() }
         val masterHosts = all.filter { it.master }.map { hostOf(it.url) }.toSet()
-        return all.filter { it.ok && !(it.media && hostOf(it.url) in masterHosts) }
-            .sortedWith(compareBy<VideoHit>({ it.rank() }, { -it.durMs }, { -it.size }))
+        val good = all.filter { it.ok && !(it.media && hostOf(it.url) in masterHosts) }
+        // المقاطع القصيرة (إعلانات غالباً) وروابط الإعلانات ما تنعرض أبداً لو في فيديو حقيقي بالصفحة.
+        // (لو كل اللي لقطناه قصير، نعرضها عشان ما تبقى الصفحة بدون ولا خيار)
+        val real = good.filter { it.rank() == 0 }
+        val shown = if (real.isNotEmpty()) real else good.filter { !it.ad }
+        return shown.sortedWith(compareBy<VideoHit>({ it.rank() }, { -it.quality() }, { -it.durMs }, { -it.size }))
     }
 
     private fun uiRefresh() {
@@ -946,7 +990,7 @@ class BrowserController(private val act: Activity) {
     }
 
     private val refreshRun = Runnable {
-        tabs.toList().forEach { tb -> tb.count = visible(tb).count { h -> h.rank() < 2 } }
+        tabs.toList().forEach { tb -> tb.count = visible(tb).size }
         if (sheet?.isShowing == true) buildRows()
     }
 

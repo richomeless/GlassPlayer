@@ -1,6 +1,7 @@
 package com.glass.player
 
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +26,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -103,6 +106,96 @@ private val IRefresh = mkIcon("M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.
 private val IShield = mkIcon("M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-1.2 14.6l-3.6-3.6 1.4-1.4 2.2 2.2 4.6-4.6 1.4 1.4-6 6z")
 private val IClose = mkIcon("M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z")
 
+// أيقونات المواقع (favicon): نخزّنها بالذاكرة وعلى القرص، ونجيب اللي ما عندنا من الإنترنت بخلفية التطبيق
+object Favicons {
+    private val mem = android.util.LruCache<String, Bitmap>(120)
+    private val pending = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val failedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val io = java.util.concurrent.Executors.newFixedThreadPool(3)
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    var ver by mutableIntStateOf(0)
+
+    fun hostOf(url: String): String = try {
+        (android.net.Uri.parse(url).host ?: "").lowercase().removePrefix("www.")
+    } catch (_: Throwable) { "" }
+
+    private fun file(ctx: Context, host: String): java.io.File {
+        val d = java.io.File(ctx.filesDir, "favicons"); d.mkdirs()
+        return java.io.File(d, host.replace(Regex("[^a-z0-9.\\-]"), "_") + ".png")
+    }
+
+    fun peek(ctx: Context, host: String): Bitmap? {
+        if (host.isEmpty()) return null
+        mem.get(host)?.let { return it }
+        val f = file(ctx, host)
+        if (f.exists()) {
+            try {
+                android.graphics.BitmapFactory.decodeFile(f.absolutePath)?.let { mem.put(host, it); return it }
+            } catch (_: Throwable) {}
+        }
+        return null
+    }
+
+    fun put(ctx: Context, host: String, icon: Bitmap) {
+        if (host.isEmpty() || icon.width < 8) return
+        try {
+            val b = if (icon.width > 96) Bitmap.createScaledBitmap(icon, 96, (96f * icon.height / icon.width).toInt().coerceAtLeast(1), true) else icon
+            mem.put(host, b)
+            val f = file(ctx, host)
+            io.execute { try { java.io.FileOutputStream(f).use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } } catch (_: Throwable) {} }
+            main.post { ver++ }
+        } catch (_: Throwable) {}
+    }
+
+    private fun download(u: String): Bitmap? {
+        val c = java.net.URL(u).openConnection() as java.net.HttpURLConnection
+        try {
+            c.connectTimeout = 6000; c.readTimeout = 6000; c.instanceFollowRedirects = true
+            c.setRequestProperty("User-Agent", WebHeaders.UA)
+            if (c.responseCode !in 200..299) return null
+            return c.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }
+        } finally { c.disconnect() }
+    }
+
+    fun request(ctx: Context, host: String) {
+        if (host.isEmpty() || mem.get(host) != null) return
+        val fa = failedAt[host]
+        if (fa != null && System.currentTimeMillis() - fa < 10 * 60_000L) return
+        if (!pending.add(host)) return
+        val app = ctx.applicationContext
+        io.execute {
+            var bmp: Bitmap? = null
+            try { bmp = download("https://www.google.com/s2/favicons?sz=64&domain=$host") } catch (_: Throwable) {}
+            if (bmp == null) try { bmp = download("https://$host/favicon.ico") } catch (_: Throwable) {}
+            pending.remove(host)
+            if (bmp != null) put(app, host, bmp) else failedAt[host] = System.currentTimeMillis()
+        }
+    }
+}
+
+// أيقونة الموقع: صورة الموقع لو توفرت، وإلا دائرة فيها أول حرف من اسمه
+@Composable
+fun FavIcon(url: String, size: Dp = 22.dp) {
+    val ctx = LocalContext.current
+    val pal = LocalPal.current
+    val host = remember(url) { Favicons.hostOf(url) }
+    val bmp = remember(host, Favicons.ver) { Favicons.peek(ctx, host) }
+    LaunchedEffect(host, bmp) { if (bmp == null) Favicons.request(ctx, host) }
+    val shape = RoundedCornerShape(size * 0.3f)
+    Box(
+        Modifier.size(size).clip(shape).background(if (bmp != null) Color.White.copy(alpha = 0.92f) else pal.text.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().padding(size * 0.1f))
+        } else {
+            Text(host.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "•",
+                color = pal.text, fontSize = (size.value * 0.5f).sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
 // آخر المواقع اللي فتحتها بالمتصفح الداخلي
 object BrowserHistory {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE)
@@ -138,7 +231,7 @@ object Bookmarks {
 }
 
 // اقتراحات الرابط: مواقع زرتها + إشاراتك المرجعية + مواقع شائعة
-private class UrlSug(val title: String, val url: String)
+private class UrlSug(val title: String, val url: String, val fav: Boolean = false)
 
 private val POPULAR_SITES = listOf(
     "YouTube" to "https://m.youtube.com", "Google" to "https://www.google.com", "Facebook" to "https://m.facebook.com",
@@ -154,12 +247,32 @@ private fun buildSuggestions(ctx: Context, q: String, marks: List<Pair<String, S
     marks.forEach { all.putIfAbsent(norm(it.second), UrlSug(it.first, it.second)) }
     POPULAR_SITES.forEach { all.putIfAbsent(norm(it.second), UrlSug(it.first, it.second)) }
     val ql = q.lowercase().trim()
-    val list = all.values.toList()
+    val favSet = marks.map { norm(it.second) }.toHashSet()
+    // المفضلة (اللي عليها نجمة) تتعلّم، وتطلع قبل غيرها بنفس الدرجة
+    val list = all.values.map { UrlSug(it.title, it.url, norm(it.url) in favSet) }.sortedByDescending { it.fav }
     if (ql.isEmpty()) return list.take(6)
     val hit = list.filter { norm(it.url).contains(ql) || it.title.lowercase().contains(ql) }
     // اللي يبدأ بما كتبته أول
     return (hit.filter { norm(it.url).startsWith(ql) || it.title.lowercase().startsWith(ql) } +
         hit.filterNot { norm(it.url).startsWith(ql) || it.title.lowercase().startsWith(ql) }).take(6)
+}
+
+// سطر اقتراح: أيقونة الموقع + العنوان والرابط + نجمة لو الموقع بالمفضلة
+@Composable
+private fun SugRow(sg: UrlSug, onClick: () -> Unit) {
+    val pal = LocalPal.current
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FavIcon(sg.url, 26.dp)
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text(sg.title, color = pal.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sg.url, color = pal.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = TextStyle(textDirection = TextDirection.Ltr, fontSize = 12.sp, color = pal.textDim))
+        }
+        if (sg.fav) Icon(IStarOn, contentDescription = null, tint = Color(0xFFFFD60A), modifier = Modifier.padding(start = 8.dp).size(20.dp))
+    }
 }
 
 // تبويب المتصفح: الصفحة الرئيسية (بحث + آخر المواقع)، وبعد الفتح يظهر المتصفح نفسه داخل التبويب مع زر الفيديوهات
@@ -170,6 +283,10 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
     val focus = LocalFocusManager.current
     var hist by remember { mutableStateOf(BrowserHistory.load(ctx)) }
     var text by remember { mutableStateOf("") }
+    var homeFocused by remember { mutableStateOf(false) }
+    val homeSugs = remember(text, homeFocused, br.marks.size, hist) {
+        if (homeFocused) buildSuggestions(ctx, text.trim(), br.marks.toList()) else emptyList()
+    }
     LaunchedEffect(br.home) { if (br.home) hist = BrowserHistory.load(ctx) }
     // لو طلعنا من التبويب نوقف أي صوت يشتغل بالصفحة
     DisposableEffect(Unit) { onDispose { br.pauseWeb() } }
@@ -186,11 +303,17 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
         Box(Modifier.fillMaxSize().onSizeChanged { areaW = it.width; areaH = it.height }) {
             // الصفحة تبدأ فعلياً تحت الهيدر وشريط العنوان (ما في شي منها يختفي خلفهما)،
             // ولما الهيدر ينسحب لفوق بالتمرير تكبر الصفحة وتاخذ مكانه
+            // حجم الصفحة ثابت دايماً (بدون ما يتغير مع الهيدر)، والهيدر لما ينسحب أو يرجع نحرّك مكانها بس:
+            // هذا اللي يمنع إعادة ترتيب الصفحة والوميض الأسود أثناء التمرير
+            val collapsePx = with(dens) { 112.dp.toPx() }
             Box(Modifier.fillMaxSize().layout { m, c ->
                 val bar = if (br.barPx > 0) br.barPx else fallbackBar
-                val top = (hhPx - br.headerOff + bar).roundToInt().coerceIn(0, c.maxHeight)
-                val p = m.measure(Constraints.fixed(c.maxWidth, (c.maxHeight - top).coerceAtLeast(0)))
-                layout(c.maxWidth, c.maxHeight) { p.place(0, top) }
+                val minTop = (hhPx - collapsePx + bar).roundToInt().coerceIn(0, c.maxHeight)
+                val p = m.measure(Constraints.fixed(c.maxWidth, (c.maxHeight - minTop).coerceAtLeast(0)))
+                layout(c.maxWidth, c.maxHeight) {
+                    val top = (hhPx - br.headerOff + bar).roundToInt().coerceIn(minTop, c.maxHeight)
+                    p.place(0, top)
+                }
             }) {
                 androidx.compose.runtime.key(br.tab.id) {
                     AndroidView(
@@ -222,7 +345,7 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
                 TextField(
                     value = text, onValueChange = { text = it }, singleLine = true,
                     placeholder = { Text("ابحث أو ادخل رابط") },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).onFocusChanged { homeFocused = it.isFocused },
                     colors = fieldColors,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
                     keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); open(text) })
@@ -233,21 +356,42 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
                 TabsBtn(br.tabs.size) { focus.clearFocus(); br.showTabs = true }
             }
         }
-        item {
+        if (homeFocused) {
+            item {
+                val ps = RoundedCornerShape(18.dp)
+                Column(Modifier.fillMaxWidth().clip(ps).background(pal.bg1.copy(alpha = 0.97f)).border(1.dp, pal.glassStroke, ps)) {
+                    if (text.isNotBlank()) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { focus.clearFocus(); open(text.trim()) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("بحث: ${text.trim()}", color = pal.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    homeSugs.forEach { sg -> SugRow(sg) { focus.clearFocus(); open(sg.url) } }
+                }
+            }
+        }
+        if (!homeFocused) item {
             Text(
                 "شارك أي رابط من كروم إلى Glass Player وبيفتح هنا ويلقط لك الفيديوهات، وتختار منها اللي تبيه.",
                 color = pal.textDim, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
             )
         }
-        if (hist.isNotEmpty()) {
+        if (hist.isNotEmpty() && !homeFocused) {
             item { Text("آخر المواقع", color = pal.textDim, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 8.dp)) }
             items(hist, key = { it.second }) { h ->
-                Column(
+                Row(
                     Modifier.fillMaxWidth().liveGlass(18.dp) { open(h.second) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(h.first, color = pal.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(h.second, color = pal.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    FavIcon(h.second, 28.dp)
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(h.first, color = pal.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(h.second, color = pal.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (br.isMarked(h.second)) Icon(IStarOn, contentDescription = null, tint = Color(0xFFFFD60A), modifier = Modifier.padding(start = 8.dp).size(20.dp))
                 }
             }
         }
@@ -342,6 +486,7 @@ fun BoxScope.BrowserBar(
                         },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Box(Modifier.padding(start = 10.dp)) { FavIcon(if (curPage.startsWith("http")) curPage else "", 22.dp) }
                     TextField(
                         value = tfv, onValueChange = { tfv = it; br.urlText = it.text }, singleLine = true,
                         textStyle = TextStyle(textDirection = TextDirection.Ltr, fontSize = 14.sp),
@@ -386,16 +531,7 @@ fun BoxScope.BrowserBar(
                         Text("بحث: $typedQ", color = pal.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                sugs.forEach { sg ->
-                    Column(
-                        Modifier.fillMaxWidth().clickable { focus.clearFocus(); br.open(sg.url) }
-                            .padding(horizontal = 16.dp, vertical = 9.dp)
-                    ) {
-                        Text(sg.title, color = pal.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(sg.url, color = pal.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = TextStyle(textDirection = TextDirection.Ltr, fontSize = 12.sp, color = pal.textDim))
-                    }
-                }
+                sugs.forEach { sg -> SugRow(sg) { focus.clearFocus(); br.open(sg.url) } }
             }
         }
     }
@@ -428,7 +564,8 @@ private fun MarksOverlay(hh: Dp, br: BrowserController, onClose: () -> Unit) {
                     Modifier.fillMaxWidth().liveGlass(18.dp) { onClose(); br.open(m.second) },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(Modifier.weight(1f).padding(start = 16.dp, top = 12.dp, bottom = 12.dp)) {
+                    Box(Modifier.padding(start = 14.dp)) { FavIcon(m.second, 28.dp) }
+                    Column(Modifier.weight(1f).padding(start = 12.dp, top = 12.dp, bottom = 12.dp)) {
                         Text(m.first, color = pal.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(m.second, color = pal.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = TextStyle(textDirection = TextDirection.Ltr, fontSize = 12.sp, color = pal.textDim))
@@ -492,8 +629,9 @@ private fun BoxScope.DiscoverFab(br: BrowserController, areaW: Int, areaH: Int, 
                     }
                 }
                 .liveGlass(26.dp) { br.onFab() }
-                // لمعة الزجاج المثلّج + صبغة نعناعية تقوى لما يلقط فيديو
-                .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.26f), Color.White.copy(alpha = 0.05f))))
+                // خلفية داكنة شبه معتمة (مو شفافة) + لمعة زجاج خفيفة + صبغة نعناعية تقوى لما يلقط فيديو
+                .background(Color(0xFF10121B).copy(alpha = 0.90f))
+                .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.02f))))
                 .background(Brush.verticalGradient(listOf(mint.copy(alpha = 0.34f * glow), mint.copy(alpha = 0.10f * glow))))
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
@@ -549,6 +687,7 @@ private fun TabCard(t: BTab, sel: Boolean, onClick: () -> Unit, onClose: () -> U
             .clickable(onClick = onClick)
     ) {
         Row(Modifier.fillMaxWidth().height(40.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!t.home) { FavIcon(t.urlText, 16.dp); Box(Modifier.size(6.dp)) }
             Text(title, color = pal.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Box(Modifier.size(38.dp).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
