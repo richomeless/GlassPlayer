@@ -2999,10 +2999,10 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                             if (dragged && zoom < 1.05f) { zoom = 1f; panX = 0f; panY = 0f }
                             if (!dragged) {
                                 val z0 = zoom; val x0 = panX; val y0 = panY
-                                // ضغطتين باليمين (36%): +10 ثواني، باليسار (36%): -10 ثواني، وبالوسط (28%): تشغيل/إيقاف (بحسب اتجاه الصورة)
+                                // ضغطتين باليمين (25%): +10 ثواني، باليسار (25%): -10 ثواني، وبالوسط (50%): تشغيل/إيقاف (بحسب اتجاه الصورة)
                                 val rotNow = full && size.height > size.width
                                 val fx = if (rotNow) second.position.y / sh else second.position.x / sw
-                                val skip = if (fx > 0.64f) 1 else if (fx < 0.36f) -1 else 0
+                                val skip = if (fx > 0.75f) 1 else if (fx < 0.25f) -1 else 0
                                 if (skip != 0) {
                                     player?.let { pl ->
                                         val d = pl.duration; val t = pl.currentPosition + skip * 10_000L
@@ -3022,7 +3022,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                         zoom = 1f; panX = 0f; panY = 0f
                                     }
                                 } else {
-                                    // ضغطتين بوسط الشاشة (28%): تشغيل / إيقاف الفيديو
+                                    // ضغطتين بوسط الشاشة (50%): تشغيل / إيقاف الفيديو
                                     player?.let { pl -> if (pl.isPlaying) pl.pause() else pl.play() }
                                     buzz(hapticView, false)
                                 }
