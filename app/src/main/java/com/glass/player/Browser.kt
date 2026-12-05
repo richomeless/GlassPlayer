@@ -326,7 +326,7 @@ class BrowserController(private val act: Activity) {
     fun saveFab() { prefs.edit().putFloat("br_fab_x", fabX).putFloat("br_fab_y", fabY).apply() }
 
     // ارتفاع الجزء العلوي اللي يغطيه الهيدر وشريط العنوان (بوحدة dp): الصفحة تبدأ تحته وتظهر خلفه وقت التمرير
-    @Volatile var topInsetDp = 0
+    @Volatile var topInsetDp = 112
     var barPx by mutableIntStateOf(0)           // ارتفاع شريط العنوان الزجاجي بالبكسل (يقيسه الشريط نفسه)
     var showTabs by mutableStateOf(false)       // شبكة التبويبات ظاهرة
     var showMarks by mutableStateOf(false)      // قائمة الإشارات المرجعية ظاهرة
@@ -453,8 +453,8 @@ class BrowserController(private val act: Activity) {
         val ticks = WebScrollTicks(act.resources.displayMetrics.density)
         w.setOnScrollChangeListener { v, _, y, _, oy ->
             if (resumed) ticks.onScroll(v as WebView, y, oy)
-            // الهيدر ينسحب لفوق لما تنزل بالصفحة، ويرجع لما تطلع لفوق أو توصل أول الصفحة.
-            // حجم الصفحة ثابت دايماً (بس مكانها يتحرك) فما في إعادة ترتيب ولا وميض أسود
+            // الهيدر ينسحب لفوق لما تنزل بالصفحة (بعد ما تعدّي المسافة الفاضية اللي بأعلاها)، ويرجع لما تطلع لفوق أو توصل أول الصفحة.
+            // الصفحة نفسها ما تتحرك، فما في وميض ولا شريط أسود
             if (t === tab) {
                 val dy = (y - oy).toFloat()
                 val dn = act.resources.displayMetrics.density
@@ -462,8 +462,8 @@ class BrowserController(private val act: Activity) {
                 else if (dy != 0f && !editing) {
                     if ((dy > 0f) != (scrollAcc > 0f)) scrollAcc = 0f
                     scrollAcc += dy
-                    if (scrollAcc > 36f * dn) { if (!headerHidden) headerHidden = true; scrollAcc = 36f * dn }
-                    else if (scrollAcc < -18f * dn) { if (headerHidden) headerHidden = false; scrollAcc = -18f * dn }
+                    if (scrollAcc > 40f * dn) { if (!headerHidden && y > topInsetDp * dn) headerHidden = true; scrollAcc = 40f * dn }
+                    else if (scrollAcc < -30f * dn) { if (headerHidden) headerHidden = false; scrollAcc = -30f * dn }
                 }
             }
         }

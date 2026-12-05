@@ -303,17 +303,15 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
         Box(Modifier.fillMaxSize().onSizeChanged { areaW = it.width; areaH = it.height }) {
             // الصفحة تبدأ فعلياً تحت الهيدر وشريط العنوان (ما في شي منها يختفي خلفهما)،
             // ولما الهيدر ينسحب لفوق بالتمرير تكبر الصفحة وتاخذ مكانه
-            // حجم الصفحة ثابت دايماً (بدون ما يتغير مع الهيدر)، والهيدر لما ينسحب أو يرجع نحرّك مكانها بس:
-            // هذا اللي يمنع إعادة ترتيب الصفحة والوميض الأسود أثناء التمرير
+            // الصفحة ثابتة تماماً (مكانها وحجمها ما يتغيران أبداً): تبدأ تحت شريط العنوان وهو منسحب.
+            // الهيدر لما يظهر يغطّي أعلى الصفحة بس، وأعلى الصفحة فيها مسافة فاضية بنفس ارتفاعه (تنحط بالصفحة نفسها)
+            // فما يختفي منها شي، وما في تحريك للصفحة ولا إعادة ترتيب ولا شريط أسود
             val collapsePx = with(dens) { 112.dp.toPx() }
             Box(Modifier.fillMaxSize().layout { m, c ->
                 val bar = if (br.barPx > 0) br.barPx else fallbackBar
-                val minTop = (hhPx - collapsePx + bar).roundToInt().coerceIn(0, c.maxHeight)
-                val p = m.measure(Constraints.fixed(c.maxWidth, (c.maxHeight - minTop).coerceAtLeast(0)))
-                layout(c.maxWidth, c.maxHeight) {
-                    val top = (hhPx - br.headerOff + bar).roundToInt().coerceIn(minTop, c.maxHeight)
-                    p.place(0, top)
-                }
+                val top = (hhPx - collapsePx + bar).roundToInt().coerceIn(0, c.maxHeight)
+                val p = m.measure(Constraints.fixed(c.maxWidth, (c.maxHeight - top).coerceAtLeast(0)))
+                layout(c.maxWidth, c.maxHeight) { p.place(0, top) }
             }) {
                 androidx.compose.runtime.key(br.tab.id) {
                     AndroidView(
