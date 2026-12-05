@@ -154,7 +154,7 @@ document.addEventListener('DOMContentLoaded',function(){scan();html();try{new Mu
 window.addEventListener('load',function(){scan();html()});
 setInterval(scan,1200);
 function pad(){try{if(window!==window.top||!window.GP||!GP.inset)return;var n=GP.inset();if(!n)return;var s=document.getElementById('__gpPad');if(!s){s=document.createElement('style');s.id='__gpPad';(document.head||document.documentElement).appendChild(s);}var k=Math.max(1,window.innerWidth)/Math.max(1,screen.width);s.textContent='html{padding-top:'+Math.round(n*k)+'px!important;box-sizing:border-box!important}';}catch(e){}}
-pad();document.addEventListener('DOMContentLoaded',pad);window.addEventListener('load',pad);window.addEventListener('resize',pad);
+window.__gpPad=pad;pad();document.addEventListener('DOMContentLoaded',pad);window.addEventListener('load',pad);window.addEventListener('resize',pad);
 function ab(){try{if(window!==window.top||!window.GP||!GP.adblock||!GP.adblock())return;if(document.getElementById('__gpAd'))return;var s=document.createElement('style');s.id='__gpAd';s.textContent='ins.adsbygoogle,[class~=\"adsbygoogle\"],[id^=\"google_ads\"],[id^=\"div-gpt-ad\"],[class~=\"ad\"],[class~=\"ads\"],[class~=\"ad-banner\"],[class~=\"ad-container\"],[class~=\"ad-slot\"],[class~=\"advert\"],[class~=\"advertisement\"],[class~=\"banner-ad\"],[class~=\"popunder\"],[data-ad-slot],[data-google-query-id],iframe[src*=\"doubleclick\"],iframe[src*=\"googlesyndication\"],iframe[src*=\"exoclick\"],iframe[src*=\"adsterra\"],iframe[src*=\"popads\"]{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;max-height:0!important;overflow:hidden!important}';(document.head||document.documentElement).appendChild(s);window.open=function(){return null};}catch(e){}}
 ab();document.addEventListener('DOMContentLoaded',ab);
 })();
@@ -327,6 +327,22 @@ class BrowserController(private val act: Activity) {
 
     // ارتفاع الجزء العلوي اللي يغطيه الهيدر وشريط العنوان (بوحدة dp): الصفحة تبدأ تحته وتظهر خلفه وقت التمرير
     @Volatile var topInsetDp = 112
+    // الصفحة صارت تبدأ من أعلى الشاشة فعلاً (خلف شريط الحالة)، والمسافة الفاضية بأعلاها (padding) تساوي ارتفاع الهيدر + شريط الرابط.
+    // لما تتغير هالمسافة نعيد تطبيقها على كل التبويبات المفتوحة
+    fun setTopInset(dp: Int) {
+        if (dp <= 0 || dp == topInsetDp) return
+        topInsetDp = dp
+        for (bt in tabs) { try { bt.web?.evaluateJavascript("window.__gpPad&&window.__gpPad()", null) } catch (_: Throwable) {} }
+    }
+    // سطوع (0..255) لون الصفحة اللي ظاهر تحت شريط الحالة، عشان أيقونات الساعة والبطارية تبقى واضحة. -1 = غير معروف
+    var pageLum by mutableFloatStateOf(-1f)
+    private var lastProbeMs = 0L
+    fun probePageTop(w: WebView) {
+        val js = "(function(){try{function c(e){var m=(getComputedStyle(e).backgroundColor||'').match(/[\\d.]+/g);" +
+            "if(!m||m.length<3)return null;if(m.length>3&&parseFloat(m[3])<0.5)return null;return 0.299*m[0]+0.587*m[1]+0.114*m[2];}" +
+            "var e=document.elementFromPoint(innerWidth/2,3);while(e){var v=c(e);if(v!==null)return v;e=e.parentElement;}return 255;}catch(x){return -1}})()"
+        try { w.evaluateJavascript(js) { r -> r?.toFloatOrNull()?.let { if (it >= 0f) pageLum = it } } } catch (_: Throwable) {}
+    }
     var barPx by mutableIntStateOf(0)           // ارتفاع شريط العنوان الزجاجي بالبكسل (يقيسه الشريط نفسه)
     var showTabs by mutableStateOf(false)       // شبكة التبويبات ظاهرة
     var showMarks by mutableStateOf(false)      // قائمة الإشارات المرجعية ظاهرة
@@ -458,11 +474,15 @@ class BrowserController(private val act: Activity) {
             if (t === tab) {
                 val dy = (y - oy).toFloat()
                 val dn = act.resources.displayMetrics.density
+                if (headerHidden) {
+                    val nowMs = android.os.SystemClock.uptimeMillis()
+                    if (nowMs - lastProbeMs > 500L) { lastProbeMs = nowMs; probePageTop(w) }
+                }
                 if (y <= 2) { scrollAcc = 0f; headerHidden = false }
                 else if (dy != 0f && !editing) {
                     if ((dy > 0f) != (scrollAcc > 0f)) scrollAcc = 0f
                     scrollAcc += dy
-                    if (scrollAcc > 40f * dn) { if (!headerHidden && y > topInsetDp * dn) headerHidden = true; scrollAcc = 40f * dn }
+                    if (scrollAcc > 40f * dn) { if (!headerHidden && y > 112f * dn) { headerHidden = true; probePageTop(w) }; scrollAcc = 40f * dn }
                     else if (scrollAcc < -30f * dn) { if (headerHidden) headerHidden = false; scrollAcc = -30f * dn }
                 }
             }

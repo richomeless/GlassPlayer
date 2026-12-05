@@ -2331,9 +2331,12 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         }
     }
     val c = cur
+    val brIdxS = lists.indexOf(BR_KEY)
+    val webUnderStatus = br.headerHidden && !br.home && brIdxS >= 0 && pager.currentPage == brIdxS && cur == null
+    val webLum = br.pageLum
     SideEffect {
         val ic = WindowCompat.getInsetsController(act.window, act.window.decorView)
-        ic.isAppearanceLightStatusBars = !pal.dark && cur == null
+        ic.isAppearanceLightStatusBars = if (webUnderStatus && webLum >= 0f) webLum > 150f else (!pal.dark && cur == null)
         ic.isAppearanceLightNavigationBars = !pal.dark && cur == null
     }
 
@@ -2473,7 +2476,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                 }
                 // الهيدر: زجاج مضبب حقيقي، نفس الطبقة لكن مموهة بقوة
                 Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(hh)
-                    .graphicsLayer { translationY = -(br.headerOff * brPresence()) }) {
+                    .graphicsLayer { translationY = -(br.headerOff * brPresence() * (hh.toPx() / hdrPx)) }) {
                     Box(Modifier.fillMaxSize()
                         .graphicsLayer { renderEffect = if (webShown()) null else frost; clip = true }
                         .drawBehind { if (!webShown()) drawLayer(layer) })
@@ -2609,11 +2612,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                             })
                     }
                 }
-                // شريحة خلف شريط الحالة: تظهر تدريجياً لما الهيدر ينسحب لفوق
-                Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(sbH)
-                    .graphicsLayer { alpha = ((br.headerOff * brPresence()) / 112.dp.toPx()).coerceIn(0f, 1f) }
-                    
-                    .background(pal.bg1))
+                // (انحذفت الشريحة اللي كانت خلف شريط الحالة: الصفحة صارت تظهر تحته مباشرة)
                 // شريط عنوان المتصفح: فوق الصفحة، ويبقى ظاهر لما الهيدر ينسحب
                 BrowserBar(hh, br, layer, frost) { brPresence() }
             }
