@@ -301,12 +301,15 @@ fun BrowserPage(hh: Dp, br: BrowserController) {
         var areaH by remember { mutableIntStateOf(0) }
         val fallbackBar = with(dens) { 70.dp.roundToPx() }
         Box(Modifier.fillMaxSize().onSizeChanged { areaW = it.width; areaH = it.height }) {
-            // مثل كروم تماماً: الصفحة تبدأ فعلياً تحت الهيدر وشريط العنوان (بدون أي مسافة نحقنها داخل الصفحة)،
-            // فالفيديو والعناصر الثابتة (fixed/sticky) وأي حاوية بارتفاع 100% تاخذ أبعادها الصحيحة من أول الصفحة.
-            // لما الهيدر ينسحب لفوق بالتمرير تتمدد الصفحة معه وتاخذ مكانه، ولما يرجع تنزل معه
+            // الصفحة تبدأ فعلياً تحت الهيدر وشريط العنوان (ما في شي منها يختفي خلفهما)،
+            // ولما الهيدر ينسحب لفوق بالتمرير تكبر الصفحة وتاخذ مكانه
+            // الصفحة ثابتة تماماً (مكانها وحجمها ما يتغيران أبداً): تبدأ تحت شريط العنوان وهو منسحب.
+            // الهيدر لما يظهر يغطّي أعلى الصفحة بس، وأعلى الصفحة فيها مسافة فاضية بنفس ارتفاعه (تنحط بالصفحة نفسها)
+            // فما يختفي منها شي، وما في تحريك للصفحة ولا إعادة ترتيب ولا شريط أسود
+            val collapsePx = with(dens) { 112.dp.toPx() }
             Box(Modifier.fillMaxSize().layout { m, c ->
                 val bar = if (br.barPx > 0) br.barPx else fallbackBar
-                val top = (hhPx - br.headerOff + bar).roundToInt().coerceIn(0, c.maxHeight)
+                val top = (hhPx - collapsePx + bar).roundToInt().coerceIn(0, c.maxHeight)
                 val p = m.measure(Constraints.fixed(c.maxWidth, (c.maxHeight - top).coerceAtLeast(0)))
                 layout(c.maxWidth, c.maxHeight) { p.place(0, top) }
             }) {

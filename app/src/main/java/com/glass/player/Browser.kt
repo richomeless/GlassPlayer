@@ -153,6 +153,8 @@ function html(){try{var t=document.documentElement.innerHTML;if(!t||t.length>300
 document.addEventListener('DOMContentLoaded',function(){scan();html();try{new MutationObserver(function(){if(!window.__gpT){window.__gpT=setTimeout(function(){window.__gpT=0;scan()},150)}}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']})}catch(e){}});
 window.addEventListener('load',function(){scan();html()});
 setInterval(scan,1200);
+function pad(){try{if(window!==window.top||!window.GP||!GP.inset)return;var n=GP.inset();if(!n)return;var s=document.getElementById('__gpPad');if(!s){s=document.createElement('style');s.id='__gpPad';(document.head||document.documentElement).appendChild(s);}var k=Math.max(1,window.innerWidth)/Math.max(1,screen.width);s.textContent='html{padding-top:'+Math.round(n*k)+'px!important;box-sizing:border-box!important}';}catch(e){}}
+pad();document.addEventListener('DOMContentLoaded',pad);window.addEventListener('load',pad);window.addEventListener('resize',pad);
 function ab(){try{if(window!==window.top||!window.GP||!GP.adblock||!GP.adblock())return;if(document.getElementById('__gpAd'))return;var s=document.createElement('style');s.id='__gpAd';s.textContent='ins.adsbygoogle,[class~=\"adsbygoogle\"],[id^=\"google_ads\"],[id^=\"div-gpt-ad\"],[class~=\"ad\"],[class~=\"ads\"],[class~=\"ad-banner\"],[class~=\"ad-container\"],[class~=\"ad-slot\"],[class~=\"advert\"],[class~=\"advertisement\"],[class~=\"banner-ad\"],[class~=\"popunder\"],[data-ad-slot],[data-google-query-id],iframe[src*=\"doubleclick\"],iframe[src*=\"googlesyndication\"],iframe[src*=\"exoclick\"],iframe[src*=\"adsterra\"],iframe[src*=\"popads\"]{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;max-height:0!important;overflow:hidden!important}';(document.head||document.documentElement).appendChild(s);window.open=function(){return null};}catch(e){}}
 ab();document.addEventListener('DOMContentLoaded',ab);
 })();
@@ -628,7 +630,7 @@ class BrowserController(private val act: Activity) {
 
     // ---------- التبويبات ----------
 
-    // صورة مصغّرة من الصفحة المعروضة تظهر بكرت التبويب (الصفحة الآن تبدأ تحت الشريط فعلياً، فما في مساحة فاضية لازم نتجاوزها)
+    // صورة مصغّرة من الصفحة المعروضة (بدون المساحة اللي تحت الهيدر) تظهر بكرت التبويب
     fun captureThumb(t: BTab = tab) {
         val w = t.web ?: return
         if (t.home || w.width <= 0 || w.height <= 0) return
@@ -637,6 +639,7 @@ class BrowserController(private val act: Activity) {
             val bmp = Bitmap.createBitmap((w.width * sc).toInt().coerceAtLeast(1), (w.height * sc).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
             val c = android.graphics.Canvas(bmp)
             c.scale(sc, sc)
+            c.translate(0f, -topInsetDp * act.resources.displayMetrics.density)
             w.draw(c)
             t.thumb = bmp
             val f = thumbFile(t.id)
