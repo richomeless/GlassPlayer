@@ -2795,7 +2795,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                             // الهز يُحسب من حركة الإصبع الفعلية (بدون قص عند بداية/نهاية الفيديو): يستمر طالما السحب مستمر
                                             val si = Math.floorDiv(tRaw - seekBase, 6_000L).toInt()   // هزة كل 6 ثواني تقديم أو ترجيع (نفس كثافة الهزات السابقة مع المدى الأكبر)
                                             if (si != hIdx) { if (hIdx != Int.MIN_VALUE) seekTick(hapticView); hIdx = si }
-                                            hud = 3; hudText = (if (t >= seekBase) "+" else "-") + fmtDur(kotlin.math.abs(t - seekBase)) + "   ·   " + fmtDur(t)
+                                            hud = 3; hudText = (if (t >= seekBase) "+" else "-") + fmtDur(kotlin.math.abs(t - seekBase)) + "   ·   -" + fmtDur(if (dur > 0L) dur - t else 0L)
                                         }
                                     }
                                     ch.consume()
@@ -3106,15 +3106,18 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                     val x = (if (hud == 1) fx - gap - p.width else fx + gap).coerceIn(pad, (c.maxWidth - p.width - pad).coerceAtLeast(pad))
                                     layout(c.maxWidth, c.maxHeight) { p.place(x, (c.maxHeight - p.height) / 2) }
                                 }
-                                    .background(Color.Black.copy(0.6f), RoundedCornerShape(26.dp)).padding(horizontal = 12.dp, vertical = 14.dp),
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(if (hud == 1) "🔊" else "☀", fontSize = 18.sp, color = Color.White)
-                                Box(Modifier.width(6.dp).height(130.dp).background(Color.White.copy(0.28f), RoundedCornerShape(3.dp)),
+                                // بدون خلفية سوداء: الشريط الأبيض لحاله، مع ظل خفيف عشان يبان على الفيديوهات الفاتحة
+                                val hudShadow = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(0.55f), Offset(0f, 1f), 6f))
+                                Box(Modifier.width(6.dp).height(130.dp).background(Color.White.copy(0.22f), RoundedCornerShape(3.dp))
+                                    .border(0.5.dp, Color.Black.copy(0.25f), RoundedCornerShape(3.dp)),
                                     contentAlignment = Alignment.BottomCenter) {
-                                    Box(Modifier.fillMaxWidth().fillMaxHeight(hudLevel.coerceIn(0f, 1f)).background(Color.White, RoundedCornerShape(3.dp)))
+                                    Box(Modifier.fillMaxWidth().fillMaxHeight(hudLevel.coerceIn(0f, 1f)).background(Color.White.copy(0.92f), RoundedCornerShape(3.dp)))
                                 }
-                                Text("${(hudLevel * 100).toInt()}", color = Color.White, fontSize = 12.sp)
+                                Text("${(hudLevel * 100).toInt()}", color = Color.White, fontSize = 12.sp, style = hudShadow)
+                                Text(if (hud == 1) "🔊" else "☀", fontSize = 18.sp, color = Color.White, style = hudShadow)
                             }
                         }
                         // مؤشر التسريع x2 (ضغطة طويلة): كبسولة صغيرة تظهر وتختفي بأنيميشن ناعم
