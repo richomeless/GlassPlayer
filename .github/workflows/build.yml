@@ -48,10 +48,12 @@ jobs:
           name: GlassPlayer
           path: app/build/outputs/apk/release/app-release.apk
 
-      - name: Publish latest release
+      # كل بناء = release جديد برقم إصداره، والقديمة تبقى
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk GlassPlayer.apk
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest GlassPlayer.apk --title "Glass Player (latest)" --notes "Build #${{ github.run_number }}" --target "${{ github.sha }}"
+          VN=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          TAG="v${{ github.run_number }}"
+          cp app/build/outputs/apk/release/app-release.apk "GlassPlayer-${TAG}.apk"
+          gh release create "$TAG" "GlassPlayer-${TAG}.apk" --title "Glass Player ${TAG}" --notes "Build #${{ github.run_number }} (versionName ${VN})" --target "${{ github.sha }}" --latest
