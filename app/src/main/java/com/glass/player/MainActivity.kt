@@ -337,90 +337,9 @@ class MainActivity : ComponentActivity() {
         inPip.value = isInPip
     }
 
-    // أزرار الصوت من الجوال أثناء واجهة الفيديو: نمنع لوحة الصوت حقت النظام ونعرض سلايدر رفيع فوق تحت الستيتس بار
-    private fun isVolKey(k: Int) = k == android.view.KeyEvent.KEYCODE_VOLUME_UP || k == android.view.KeyEvent.KEYCODE_VOLUME_DOWN
-
-    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
-        if (VolHud.playerOpen && isVolKey(keyCode)) {
-            val am = getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
-            VolHud.press(am, keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP)
-            return true
-        }
-        return super.onKeyDown(keyCode, event)
-    }
-
-    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
-        if (VolHud.playerOpen && isVolKey(keyCode)) return true
-        return super.onKeyUp(keyCode, event)
-    }
-
     override fun onDestroy() {
         future?.let { MediaController.releaseFuture(it) }
         super.onDestroy()
-    }
-}
-
-// حالة سلايدر الصوت الرفيع (أزرار الجوال أثناء الفيديو): 8 مستطيلات، كل مستطيل = ضغطتين (الأولى 50% والثانية 100%) = 16 خطوة
-object VolHud {
-    const val STEPS = 16
-    var playerOpen = false
-    var step by mutableIntStateOf(0)
-    var shownAt by androidx.compose.runtime.mutableLongStateOf(0L)
-    private var lastStream = -1
-    fun press(am: android.media.AudioManager, up: Boolean) {
-        val st = android.media.AudioManager.STREAM_MUSIC
-        val mx = am.getStreamMaxVolume(st).coerceAtLeast(1)
-        val cur = am.getStreamVolume(st)
-        // لو الصوت اتغير من برا (مثلاً من إيماءة الحافة) نعيد ضبط الخطوة على مستواه الفعلي
-        if (cur != lastStream) step = Math.round(cur * STEPS.toFloat() / mx)
-        step = (step + if (up) 1 else -1).coerceIn(0, STEPS)
-        val target = Math.round(step * mx.toFloat() / STEPS).coerceIn(0, mx)
-        am.setStreamVolume(st, target, 0)   // الفلاغ 0 = بدون لوحة النظام
-        lastStream = target
-        shownAt = android.os.SystemClock.uptimeMillis()
-    }
-}
-
-// سلايدر رفيع من اليسار لليمين تحت الستيتس بار على طول: ثماني مستطيلات، يظهر ويختفي بأنيميشن
-@Composable
-fun VolumeHud() {
-    val at = VolHud.shownAt
-    var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(at) {
-        if (at != 0L) { visible = true; delay(1500); visible = false }
-    }
-    // ظهور: ينزل من فوق مع تلاشي وتكبير خفيف، واختفاء: يطلع لفوق ويتلاشى ببطء أكثر
-    val p by animateFloatAsState(
-        if (visible) 1f else 0f,
-        tween(if (visible) 340 else 420, easing = if (visible) FastOutSlowInEasing else FastOutLinearInEasing),
-        label = "volHudP"
-    )
-    val sv by animateFloatAsState(VolHud.step.toFloat(), tween(150, easing = FastOutSlowInEasing), label = "volHudS")
-    if (p > 0.005f) {
-        androidx.compose.foundation.Canvas(
-            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 2.dp)
-                .height(5.dp)
-                .graphicsLayer {
-                    alpha = p
-                    translationY = -(1f - p) * 14.dp.toPx()
-                    scaleX = 0.94f + 0.06f * p
-                    scaleY = 0.5f + 0.5f * p
-                }
-        ) {
-            val n = 8
-            val gap = 4.dp.toPx()
-            val h = size.height
-            val w = (size.width - gap * (n - 1)) / n
-            val cr = CornerRadius(h / 2f)
-            for (i in 0 until n) {
-                val x = i * (w + gap)
-                // المستطيل i يمتلي بين الخطوة 2i و 2i+2: الضغطة الأولى نص، والثانية كامل
-                val f = ((sv - 2f * i) / 2f).coerceIn(0f, 1f)
-                drawRoundRect(Color.Black.copy(0.25f), Offset(x, 0f), Size(w, h), cr)
-                drawRoundRect(Color.White.copy(0.35f), Offset(x, 0f), Size(w, h), cr)
-                if (f > 0.001f) drawRoundRect(Color.White, Offset(x, 0f), Size((w * f).coerceAtLeast(h.coerceAtMost(w)), h), cr)
-            }
-        }
     }
 }
 
@@ -1886,8 +1805,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     var hapList by remember { mutableStateOf(store.hapList()) }
     var hapVideo by remember { mutableStateOf(store.hapVideo()) }
     var hapScroll by remember { mutableStateOf(store.hapScroll()) }
-    SideEffect { Hap.all = hapAll; Hap.list = hapList; Hap.video = hapVideo; Hap.scroll = hapScroll; Hap.inPlayer = cur != null; VolHud.playerOpen = cur != null && !inPip }
-    DisposableEffect(Unit) { onDispose { VolHud.playerOpen = false } }
+    SideEffect { Hap.all = hapAll; Hap.list = hapList; Hap.video = hapVideo; Hap.scroll = hapScroll; Hap.inPlayer = cur != null }
     var ui by remember { mutableStateOf(true) }
     var zoom by remember { mutableStateOf(1f) }
     var panX by remember { mutableStateOf(0f) }
@@ -3302,7 +3220,6 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
             }
         }
         }
-        if (cur != null) VolumeHud()
     }
 
 
