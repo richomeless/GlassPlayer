@@ -2370,7 +2370,10 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                 fun webShown(): Boolean = brIdxH >= 0 && !br.home && kotlin.math.abs(pagePos() - brIdxH) < 1f
                 Box(Modifier.fillMaxSize().drawWithContent {
                     layer.record { this@drawWithContent.drawContent() }
-                    clipRect(top = hh.toPx()) { drawLayer(layer) }
+                    // الهيدر لما ينسحب لفوق (تمرير صفحة المتصفح) لازم الصفحة تنرسم مكانه، وإلا يبان فراغ أسود.
+                    // فنقص الطبقة عند الحافة السفلية الفعلية للهيدر (نفس معادلة إزاحته)، مو عند hh الثابتة
+                    val hdrBottom = (hh.toPx() - br.headerOff * brPresence() * (hh.toPx() / hdrPx)).coerceIn(0f, hh.toPx())
+                    clipRect(top = hdrBottom) { drawLayer(layer) }
                 }) {
                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(pal.bg1, pal.bg2))))
                     Box(Modifier.fillMaxSize().drawBehind {
