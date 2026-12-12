@@ -337,9 +337,90 @@ class MainActivity : ComponentActivity() {
         inPip.value = isInPip
     }
 
+    // أزرار الصوت من الجوال أثناء واجهة الفيديو: نمنع لوحة الصوت حقت النظام ونعرض سلايدر رفيع فوق تحت الستيتس بار
+    private fun isVolKey(k: Int) = k == android.view.KeyEvent.KEYCODE_VOLUME_UP || k == android.view.KeyEvent.KEYCODE_VOLUME_DOWN
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (VolHud.playerOpen && isVolKey(keyCode)) {
+            val am = getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+            VolHud.press(am, keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (VolHud.playerOpen && isVolKey(keyCode)) return true
+        return super.onKeyUp(keyCode, event)
+    }
+
     override fun onDestroy() {
         future?.let { MediaController.releaseFuture(it) }
         super.onDestroy()
+    }
+}
+
+// حالة سلايدر الصوت الرفيع (أزرار الجوال أثناء الفيديو): 8 مستطيلات، كل مستطيل = ضغطتين (الأولى 50% والثانية 100%) = 16 خطوة
+object VolHud {
+    const val STEPS = 16
+    var playerOpen = false
+    var step by mutableIntStateOf(0)
+    var shownAt by androidx.compose.runtime.mutableLongStateOf(0L)
+    private var lastStream = -1
+    fun press(am: android.media.AudioManager, up: Boolean) {
+        val st = android.media.AudioManager.STREAM_MUSIC
+        val mx = am.getStreamMaxVolume(st).coerceAtLeast(1)
+        val cur = am.getStreamVolume(st)
+        // لو الصوت اتغير من برا (مثلاً من إيماءة الحافة) نعيد ضبط الخطوة على مستواه الفعلي
+        if (cur != lastStream) step = Math.round(cur * STEPS.toFloat() / mx)
+        step = (step + if (up) 1 else -1).coerceIn(0, STEPS)
+        val target = Math.round(step * mx.toFloat() / STEPS).coerceIn(0, mx)
+        am.setStreamVolume(st, target, 0)   // الفلاغ 0 = بدون لوحة النظام
+        lastStream = target
+        shownAt = android.os.SystemClock.uptimeMillis()
+    }
+}
+
+// سلايدر رفيع من اليسار لليمين تحت الستيتس بار على طول: ثماني مستطيلات، يظهر ويختفي بأنيميشن
+@Composable
+fun VolumeHud() {
+    val at = VolHud.shownAt
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(at) {
+        if (at != 0L) { visible = true; delay(1500); visible = false }
+    }
+    // ظهور: ينزل من فوق مع تلاشي وتكبير خفيف، واختفاء: يطلع لفوق ويتلاشى ببطء أكثر
+    val p by animateFloatAsState(
+        if (visible) 1f else 0f,
+        tween(if (visible) 340 else 420, easing = if (visible) FastOutSlowInEasing else FastOutLinearInEasing),
+        label = "volHudP"
+    )
+    val sv by animateFloatAsState(VolHud.step.toFloat(), tween(150, easing = FastOutSlowInEasing), label = "volHudS")
+    if (p > 0.005f) {
+        androidx.compose.foundation.Canvas(
+            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 2.dp)
+                .height(5.dp)
+                .graphicsLayer {
+                    alpha = p
+                    translationY = -(1f - p) * 14.dp.toPx()
+                    scaleX = 0.94f + 0.06f * p
+                    scaleY = 0.5f + 0.5f * p
+                }
+        ) {
+            val n = 8
+            val gap = 4.dp.toPx()
+            val h = size.height
+            val w = (size.width - gap * (n - 1)) / n
+            val cr = CornerRadius(h / 2f)
+            for (i in 0 until n) {
+                val x = i * (w + gap)
+                // المستطيل i يمتلي بين الخطوة 2i و 2i+2: الضغطة الأولى نص، والثانية كامل
+                val f = ((sv - 2f * i) / 2f).coerceIn(0f, 1f)
+                drawRoundRect(Color.Black.copy(0.25f), Offset(x, 0f), Size(w, h), cr)
+                drawRoundRect(Color.White.copy(0.35f), Offset(x, 0f), Size(w, h), cr)
+                if (f > 0.001f) drawRoundRect(Color.White, Offset(x, 0f), Size((w * f).coerceAtLeast(h.coerceAtMost(w)), h), cr)
+            }
+        }
     }
 }
 
@@ -1229,7 +1310,6 @@ val IMore = mkIcon("M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0
 val IHead = mkIcon("M12 1c-4.97 0-9 4.03-9 9v7c0 1.66 1.34 3 3 3h3v-8H5v-2c0-3.87 3.13-7 7-7s7 3.13 7 7v2h-4v8h3c1.66 0 3-1.34 3-3v-7c0-4.97-4.03-9-9-9z")
 val IRew = mkIcon("M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z")
 val IFwd = mkIcon("M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z")
-val IBoost = mkIcon("M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z")
 val ISpeed = mkIcon("M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z")
 val ITouch = mkIcon("M9 11.24V7.5a2.5 2.5 0 0 1 5 0v3.74c1.21-.81 2-2.18 2-3.74C16 5.01 13.99 3 11.5 3S7 5.01 7 7.5c0 1.56.79 2.93 2 3.74zm9.84 4.63l-4.54-2.26c-.17-.07-.35-.11-.54-.11H13v-6c0-.83-.67-1.5-1.5-1.5S10 6.67 10 7.5v10.74l-3.43-.72c-.08-.01-.15-.03-.24-.03-.31 0-.59.13-.79.33l-.79.8 4.94 4.94c.27.27.65.44 1.06.44h6.79c.75 0 1.33-.55 1.44-1.28l.75-5.27c.01-.07.02-.14.02-.2 0-.62-.38-1.16-.91-1.38z")
 
@@ -1806,7 +1886,8 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     var hapList by remember { mutableStateOf(store.hapList()) }
     var hapVideo by remember { mutableStateOf(store.hapVideo()) }
     var hapScroll by remember { mutableStateOf(store.hapScroll()) }
-    SideEffect { Hap.all = hapAll; Hap.list = hapList; Hap.video = hapVideo; Hap.scroll = hapScroll; Hap.inPlayer = cur != null }
+    SideEffect { Hap.all = hapAll; Hap.list = hapList; Hap.video = hapVideo; Hap.scroll = hapScroll; Hap.inPlayer = cur != null; VolHud.playerOpen = cur != null && !inPip }
+    DisposableEffect(Unit) { onDispose { VolHud.playerOpen = false } }
     var ui by remember { mutableStateOf(true) }
     var zoom by remember { mutableStateOf(1f) }
     var panX by remember { mutableStateOf(0f) }
@@ -1866,8 +1947,6 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     var hudText by remember { mutableStateOf("") }
     var hudHold by remember { mutableStateOf(false) }
     var hudTick by remember { mutableIntStateOf(0) }
-    var hudFx by remember { mutableFloatStateOf(0f) }      // مكان الإصبع الأفقي (بإحداثيات الصورة) لوضع شريط الصوت/السطوع بجانبه
-    var boostOn by remember { mutableStateOf(false) }       // مؤشر تسريع الضغط المطوّل
     LaunchedEffect(hudTick) { if (hudTick > 0) { delay(700); if (!hudHold) hud = 0 } }
     val audio = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager }
     val hostAct = remember { activityOf(ctx) }
@@ -2678,7 +2757,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                         if (pl != null) {
                                             boosting = true
                                             pl.setPlaybackSpeed(2f)
-                                            boostOn = true
+                                            hudHold = true; hud = 3; hudText = "⏩  x2"
                                             buzz(hapticView, false)
                                         }
                                         continue
@@ -2743,7 +2822,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                         } else {
                                             mode = 5; bBase = curBright()
                                         }
-                                        if (mode >= 4) { hudHold = true; hudFx = if (rot) down.position.y else down.position.x }
+                                        if (mode >= 4) hudHold = true
                                     }
                                     if (mode >= 4) {
                                         // قرار الإيماءة الجانبية اتخذ: نتخطى إيماءات الشاشة الكاملة والإغلاق
@@ -2795,7 +2874,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                             // الهز يُحسب من حركة الإصبع الفعلية (بدون قص عند بداية/نهاية الفيديو): يستمر طالما السحب مستمر
                                             val si = Math.floorDiv(tRaw - seekBase, 6_000L).toInt()   // هزة كل 6 ثواني تقديم أو ترجيع (نفس كثافة الهزات السابقة مع المدى الأكبر)
                                             if (si != hIdx) { if (hIdx != Int.MIN_VALUE) seekTick(hapticView); hIdx = si }
-                                            hud = 3; hudText = (if (t >= seekBase) "+" else "-") + fmtDur(kotlin.math.abs(t - seekBase)) + "   ·   -" + fmtDur(if (dur > 0L) dur - t else 0L)
+                                            hud = 3; hudText = (if (t >= seekBase) "+" else "-") + fmtDur(kotlin.math.abs(t - seekBase)) + "   ·   " + fmtDur(t)
                                         }
                                     }
                                     ch.consume()
@@ -2839,7 +2918,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                             if (boosting) {
                                 // رفع الإصبع: نرجع للسرعة المختارة، وما نحسبها نقرة (عشان ما تظهر/تختفي الأزرار)
                                 player?.setPlaybackSpeed(speed)
-                                boostOn = false
+                                hudHold = false; hudTick++
                                 return@awaitEachGesture
                             }
                             if (mode >= 4) {
@@ -3098,54 +3177,16 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                     .background(Color.Black.copy(0.6f), RoundedCornerShape(18.dp)).padding(horizontal = 18.dp, vertical = 10.dp)
                             ) { Text(hudText, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold) }
                             else Column(
-                                // الصوت: الشريط على يسار الإصبع، السطوع: على يمينه، عشان الإصبع ما يغطيه
-                                Modifier.layout { m, c ->
-                                    val p = m.measure(Constraints(0, c.maxWidth, 0, c.maxHeight))
-                                    val gap = 64.dp.roundToPx(); val pad = 10.dp.roundToPx()
-                                    val fx = hudFx.toInt()
-                                    val x = (if (hud == 1) fx - gap - p.width else fx + gap).coerceIn(pad, (c.maxWidth - p.width - pad).coerceAtLeast(pad))
-                                    layout(c.maxWidth, c.maxHeight) { p.place(x, (c.maxHeight - p.height) / 2) }
-                                }
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                Modifier.align(if (hud == 1) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = 22.dp)
+                                    .background(Color.Black.copy(0.6f), RoundedCornerShape(26.dp)).padding(horizontal = 12.dp, vertical = 14.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                // بدون خلفية سوداء: الشريط الأبيض لحاله، مع ظل خفيف عشان يبان على الفيديوهات الفاتحة
-                                val hudShadow = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(0.55f), Offset(0f, 1f), 6f))
-                                Box(Modifier.width(6.dp).height(130.dp).background(Color.White.copy(0.22f), RoundedCornerShape(3.dp))
-                                    .border(0.5.dp, Color.Black.copy(0.25f), RoundedCornerShape(3.dp)),
+                                Text(if (hud == 1) "🔊" else "☀", fontSize = 18.sp, color = Color.White)
+                                Box(Modifier.width(6.dp).height(130.dp).background(Color.White.copy(0.28f), RoundedCornerShape(3.dp)),
                                     contentAlignment = Alignment.BottomCenter) {
-                                    Box(Modifier.fillMaxWidth().fillMaxHeight(hudLevel.coerceIn(0f, 1f)).background(Color.White.copy(0.92f), RoundedCornerShape(3.dp)))
+                                    Box(Modifier.fillMaxWidth().fillMaxHeight(hudLevel.coerceIn(0f, 1f)).background(Color.White, RoundedCornerShape(3.dp)))
                                 }
-                                Text("${(hudLevel * 100).toInt()}", color = Color.White, fontSize = 12.sp, style = hudShadow)
-                                Text(if (hud == 1) "🔊" else "☀", fontSize = 18.sp, color = Color.White, style = hudShadow)
-                            }
-                        }
-                        // مؤشر التسريع x2 (ضغطة طويلة): كبسولة صغيرة تظهر وتختفي بأنيميشن ناعم
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = boostOn,
-                            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp),
-                            enter = androidx.compose.animation.fadeIn(tween(220)) +
-                                androidx.compose.animation.scaleIn(tween(300, easing = FastOutSlowInEasing), initialScale = 0.7f) +
-                                androidx.compose.animation.slideInVertically(tween(300, easing = FastOutSlowInEasing)) { -it / 2 },
-                            exit = androidx.compose.animation.fadeOut(tween(220)) +
-                                androidx.compose.animation.scaleOut(tween(240, easing = FastOutSlowInEasing), targetScale = 0.8f) +
-                                androidx.compose.animation.slideOutVertically(tween(240, easing = FastOutSlowInEasing)) { -it / 3 }
-                        ) {
-                            val inf = rememberInfiniteTransition(label = "boostInf")
-                            val a1 by inf.animateFloat(0.3f, 1f,
-                                infiniteRepeatable(tween(520, easing = LinearEasing), androidx.compose.animation.core.RepeatMode.Reverse), label = "b1")
-                            val a2 by inf.animateFloat(0.3f, 1f,
-                                infiniteRepeatable(tween(520, easing = LinearEasing), androidx.compose.animation.core.RepeatMode.Reverse,
-                                    androidx.compose.animation.core.StartOffset(260)), label = "b2")
-                            Row(
-                                Modifier.background(Color.Black.copy(0.5f), RoundedCornerShape(50)).padding(start = 10.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy((-8).dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(IBoost, contentDescription = null, tint = Color.White.copy(a1), modifier = Modifier.size(16.dp))
-                                    Icon(IBoost, contentDescription = null, tint = Color.White.copy(a2), modifier = Modifier.size(16.dp))
-                                }
-                                Text("2x", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text("${(hudLevel * 100).toInt()}", color = Color.White, fontSize = 12.sp)
                             }
                         }
                         // بانر: الفيديو مشغّل قبل أكثر من دقيقة، نسأل لو يبي يبدأ من البداية
@@ -3261,6 +3302,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
             }
         }
         }
+        if (cur != null) VolumeHud()
     }
 
 
