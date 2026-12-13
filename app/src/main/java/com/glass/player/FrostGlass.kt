@@ -1,0 +1,239 @@
+package com.glass.player
+
+import android.graphics.Bitmap
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Build
+import android.view.TextureView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
+
+// ───────────────────────────────────────────────────────────────────────────────
+// فروستد جلاس بنفس وصفة HushGram (GlassTabBar): خلفية حقيقية مموّهة + رفع تشبع 1.5 + صبغة داكنة
+// + لمعة (sheen) من فوق لتحت + حد رفيع + ثني الحافة (rim) بشيدر يعكس الخلفية قرب الأطراف.
+// ───────────────────────────────────────────────────────────────────────────────
+
+private const val SNAP_W = 192
+private const val SNAP_H = 108
+private const val SNAP_MS = 33L          // نفس RECORD_EVERY_MS في HushGram (~30 لقطة بالثانية)
+private const val SATURATION = 1.5f      // نفس تشبع HushGram
+private const val BLUR_DP = 12f
+private const val PAD_DP = 28f           // الخلفية تمتد خارج الشكل عشان التمويه ما يخفت عند الحواف
+private const val RIM_BAND = 0.42f       // عمق شريط الثني من الحافة (نسبة من نص الارتفاع) = RIM_BAND في HushGram
+
+// نفس RIM_SHADER في GlassLens.java: داخل الشريط تنعكس الخلفية على حافته الداخلية، فتبان الحافة كحافة زجاج حقيقية
+private const val RIM_SRC = """
+uniform shader content;
+uniform float4 box;
+uniform float radius;
+uniform float band;
+half4 main(float2 p) {
+  float2 mid = (box.xy + box.zw) * 0.5;
+  float2 hs = (box.zw - box.xy) * 0.5;
+  float2 q = abs(p - mid) - (hs - float2(radius));
+  float d = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+  float inside = clamp(0.5 - d, 0.0, 1.0);
+  if (inside <= 0.0) return half4(0.0);
+  float2 side = sign(p - mid);
+  float2 normal = q.x > 0.0 && q.y > 0.0 ? normalize(q) * side
+      : (q.x > q.y ? float2(side.x, 0.0) : float2(0.0, side.y));
+  float depth = max(0.0, -d);
+  float2 source = depth < band ? p - normal * (2.0 * (band - depth)) : p;
+  return content.eval(source) * inside;
+}
+"""
+
+@androidx.annotation.RequiresApi(33)
+private fun rimOn(inner: AndroidRenderEffect, w: Int, h: Int, pad: Int, corner: Float): AndroidRenderEffect {
+    val sh = RuntimeShader(RIM_SRC)
+    sh.setFloatUniform("box", pad.toFloat(), pad.toFloat(), (pad + w).toFloat(), (pad + h).toFloat())
+    sh.setFloatUniform("radius", corner)
+    sh.setFloatUniform("band", RIM_BAND * minOf(w, h) / 2f)
+    return AndroidRenderEffect.createChainEffect(AndroidRenderEffect.createRuntimeShaderEffect(sh, "content"), inner)
+}
+
+// تمويه + تشبع (+ ثني الحافة من أندرويد 13). التمويه أولاً ثم التشبع، مثل HushGram
+@androidx.annotation.RequiresApi(31)
+private fun frostFx(blur: Float, w: Int, h: Int, pad: Int, corner: Float): androidx.compose.ui.graphics.RenderEffect {
+    val cm = ColorMatrix().apply { setSaturation(SATURATION) }
+    val sat = AndroidRenderEffect.createColorFilterEffect(ColorMatrixColorFilter(cm))
+    val bl = AndroidRenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP)
+    var fx = AndroidRenderEffect.createChainEffect(sat, bl)
+    if (Build.VERSION.SDK_INT >= 33) {
+        try { fx = rimOn(fx, w, h, pad, corner) } catch (_: Throwable) { }
+    }
+    return fx.asComposeRenderEffect()
+}
+
+// طبقة الزجاج فوق الخلفية المموّهة: صبغة داكنة (dark tint) + لمعة من فوق تتلاشى + حد رفيع لامع
+fun Modifier.frostPill(shape: Shape): Modifier = this
+    .background(Color(0xFF14141A).copy(alpha = 0.34f), shape)
+    .background(Brush.verticalGradient(listOf(Color.White.copy(0.20f), Color.White.copy(0.03f))), shape)
+    .border(1.dp, Brush.linearGradient(listOf(Color.White.copy(0.62f), Color.White.copy(0.10f), Color.White.copy(0.36f))), shape)
+
+// عنصر زجاجي: rect مكانه بالشاشة، cornerDp نصف القطر (سالب = كبسولة كاملة)،
+// alphaFn شفافية حية من حالة الواجهة، live مكانه الحي (يتبع انزلاق وتصغير الزر وقت الضغط)
+class FrostItem(
+    val rect: Rect?,
+    val cornerDp: Float,
+    val alpha: Float,
+    val alphaFn: ((Float) -> Float)? = null,
+    val live: (() -> Rect?)? = null
+)
+
+// سجل أزرار التحكم الزجاجية: كل زر يسجل مكانه، والخلفية المموّهة تنرسم خلفه من FrostBackdrop
+class FrostCtl {
+    val rects = mutableStateMapOf<String, Rect>()
+    val coords = HashMap<String, LayoutCoordinates>()
+    val corners = HashMap<String, Float>()
+    val scales = HashMap<String, State<Float>>()
+    fun remove(id: String) { rects.remove(id); coords.remove(id); corners.remove(id); scales.remove(id) }
+}
+
+val LocalFrostCtl = compositionLocalOf<FrostCtl?> { null }
+
+// لو الزر داخل واجهة المشغّل (فيه FrostCtl) يصير فروستد جلاس، وإلا الزجاج العادي
+@Composable
+fun Modifier.glassOrFrost(r: Dp, frostId: String?, scale: State<Float>? = null): Modifier {
+    val ctl = LocalFrostCtl.current
+    if (frostId == null || ctl == null) return this.glass(r)
+    DisposableEffect(ctl, frostId) { onDispose { ctl.remove(frostId) } }
+    ctl.corners[frostId] = r.value
+    if (scale != null) ctl.scales[frostId] = scale
+    return this
+        .onGloballyPositioned { ctl.coords[frostId] = it; ctl.rects[frostId] = it.boundsInRoot() }
+        .frostPill(RoundedCornerShape(r))
+}
+
+@Composable
+private fun FrostLayer(
+    item: FrostItem, r: Rect, origin: Offset, full: IntSize, ctlH: Float,
+    img: ImageBitmap, tick: () -> Int, tvW: Int, tvH: Int,
+    xf: GraphicsLayerScope.() -> Unit
+) {
+    val density = LocalDensity.current
+    val lx = Math.round(r.left - origin.x); val ly = Math.round(r.top - origin.y)
+    val w = Math.round(r.width).coerceAtLeast(1); val h = Math.round(r.height).coerceAtLeast(1)
+    val pad = with(density) { PAD_DP.dp.roundToPx() }
+    val half = minOf(w, h) / 2f
+    val cr = (if (item.cornerDp >= 0f) with(density) { item.cornerDp.dp.toPx() } else half).coerceAtMost(half)
+    val blurPx = with(density) { BLUR_DP.dp.toPx() }
+    val fx = remember(w, h, cr, pad, blurPx) {
+        if (Build.VERSION.SDK_INT >= 31) frostFx(blurPx, w, h, pad, cr) else null
+    }
+    if (fx == null) return
+    Box(
+        Modifier.offset { IntOffset(lx, ly) }
+            .size(with(density) { w.toDp() }, with(density) { h.toDp() })
+            .graphicsLayer {
+                val lv = item.live?.invoke()
+                if (lv != null && r.width > 0f && r.height > 0f) {
+                    scaleX = lv.width / r.width; scaleY = lv.height / r.height
+                    translationX = lv.center.x - r.center.x; translationY = lv.center.y - r.center.y
+                }
+                alpha = item.alpha * (item.alphaFn?.invoke(ctlH) ?: 1f)
+            }
+            .clip(RoundedCornerShape(cr))
+    ) {
+        Box(
+            Modifier.layout { m, c ->
+                val p = m.measure(Constraints.fixed(w + 2 * pad, h + 2 * pad))
+                layout(c.maxWidth, c.maxHeight) { p.place(-pad, -pad) }
+            }.graphicsLayer { renderEffect = fx; clip = true }
+        ) {
+            Box(
+                Modifier.layout { m, c ->
+                    val p = m.measure(Constraints.fixed(full.width, full.height))
+                    layout(c.maxWidth, c.maxHeight) { p.place(-(lx - pad), -(ly - pad)) }
+                }
+            ) {
+                Box(Modifier.fillMaxSize().graphicsLayer(xf).drawBehind {
+                    tick()
+                    val dx = ((size.width - tvW) / 2f).toInt(); val dy = ((size.height - tvH) / 2f).toInt()
+                    drawImage(img, dstOffset = IntOffset(dx, dy), dstSize = IntSize(tvW, tvH),
+                        filterQuality = FilterQuality.High)
+                })
+            }
+        }
+    }
+}
+
+// الخلفية الحية: لقطة من الفيديو (~30 بالثانية) تُرسم بنفس تحويل الفيديو (تدوير/تكبير) ثم تتموّه وتُقصّ على شكل كل عنصر
+@Composable
+fun FrostBackdrop(
+    pv: PlayerView?, items: List<FrostItem>,
+    xf: GraphicsLayerScope.() -> Unit, ctlRotated: Boolean = false
+) {
+    val live = items.filter { it.rect != null && it.alpha > 0.01f }
+    val on = pv != null && live.isNotEmpty() && Build.VERSION.SDK_INT >= 31
+    val bmp = remember { Bitmap.createBitmap(SNAP_W, SNAP_H, Bitmap.Config.ARGB_8888) }
+    val img = remember { bmp.asImageBitmap() }
+    var tick by remember { mutableIntStateOf(0) }
+    var tvW by remember { mutableIntStateOf(0) }
+    var tvH by remember { mutableIntStateOf(0) }
+    LaunchedEffect(on, pv) {
+        if (!on) return@LaunchedEffect
+        while (true) {
+            val tv = pv?.videoSurfaceView as? TextureView
+            if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                val ok = try { tv.getBitmap(bmp); true } catch (_: Throwable) { false }
+                if (ok) { tvW = tv.width; tvH = tv.height; tick++ }
+            }
+            delay(SNAP_MS)
+        }
+    }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    var full by remember { mutableStateOf(IntSize.Zero) }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot(); full = it.size }) {
+        if (on && full.width > 0 && tvW > 0) {
+            val ctlH = if (ctlRotated && full.height > full.width) full.width.toFloat() else full.height.toFloat()
+            live.forEach { item -> FrostLayer(item, item.rect!!, origin, full, ctlH, img, { tick }, tvW, tvH, xf) }
+        }
+    }
+}
