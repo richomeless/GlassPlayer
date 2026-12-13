@@ -1934,6 +1934,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     var fBar by remember { mutableStateOf<Rect?>(null) }
     var fSeek by remember { mutableStateOf<Rect?>(null) }
     var fBoost by remember { mutableStateOf<Rect?>(null) }
+    var fSkip by remember { mutableStateOf<Rect?>(null) }
     val boostA by animateFloatAsState(if (boostOn) 1f else 0f, tween(if (boostOn) 220 else 240), label = "boostA")
     LaunchedEffect(hud) { if (hud != 3) fSeek = null; if (hud != 1 && hud != 2) fBar = null }
     LaunchedEffect(boostA, boostOn) { if (!boostOn && boostA <= 0.001f) fBoost = null }
@@ -2036,6 +2037,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     var resumeAsk by remember { mutableStateOf(0L) }   // موضع المتابعة (ms) لو الفيديو مشغّل قبل أكثر من دقيقة، وإلا 0
     var skipDir by remember { mutableIntStateOf(0) }    // أثر التقديم/الإرجاع: 1 يمين، -1 يسار
     var skipTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(skipDir) { if (skipDir == 0) fSkip = null }
     LaunchedEffect(skipTick) { if (skipTick > 0) { delay(650); skipDir = 0 } }
     LaunchedEffect(resumeAsk) { if (resumeAsk > 0L) { delay(9000); resumeAsk = 0L } }
     LaunchedEffect(cur == null) { if (cur == null) hostAct?.window?.let { w -> val lp = w.attributes; lp.screenBrightness = -1f; w.attributes = lp } }
@@ -3143,7 +3145,8 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                     FrostBackdrop(pvRef, listOf(
                         FrostItem(fBar, RoundedCornerShape(22.dp), if (hud == 1 || hud == 2) 1f else 0f),
                         FrostItem(fSeek, RoundedCornerShape(18.dp), if (hud == 3) 1f else 0f),
-                        FrostItem(fBoost, RoundedCornerShape(50), boostA)
+                        FrostItem(fBoost, RoundedCornerShape(50), boostA),
+                        FrostItem(fSkip, RoundedCornerShape(20.dp), if (skipDir != 0) 1f else 0f)
                     ), videoXf)
                 }
                 // الأزرار تتدور مع الفيديو: نعيد ترتيبها بمقاس الشاشة بعد التدوير
@@ -3164,8 +3167,10 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                         // أثر التقديم/الإرجاع بالضغطتين
                         if (skipDir != 0) Box(
                             Modifier.align(if (skipDir > 0) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = 36.dp)
-                                .background(Color.Black.copy(0.55f), RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 10.dp)
-                        ) { Text(if (skipDir > 0) "+10" else "-10", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                                .onGloballyPositioned { fSkip = it.boundsInRoot() }
+                                .frostPill(RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) { Text(if (skipDir > 0) "+10" else "-10", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                            style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(0.55f), Offset(0f, 1f), 6f))) }
                         // مؤشر الصوت/السطوع/التقديم أثناء الإيماءات الجانبية
                         if (hud != 0) {
                             if (hud == 3) Box(
@@ -3223,7 +3228,8 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                     Icon(IBoost, contentDescription = null, tint = Color.White.copy(a1), modifier = Modifier.size(16.dp))
                                     Icon(IBoost, contentDescription = null, tint = Color.White.copy(a2), modifier = Modifier.size(16.dp))
                                 }
-                                Text("2x", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text("2x", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                    style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(0.55f), Offset(0f, 1f), 6f)))
                             }
                         }
                         // بانر: الفيديو مشغّل قبل أكثر من دقيقة، نسأل لو يبي يبدأ من البداية
