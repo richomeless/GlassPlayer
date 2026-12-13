@@ -966,12 +966,12 @@ fun impactBuzz(v: View, s: Float) {
 
 // زر حي: يصغر وهو مضغوط ويرتد، يتوهج عند اللمس، وإطاره يلمع بدوران بطيء جداً وسلس، مع هزة عند الضغط وعند الرفع
 @Composable
-fun Modifier.liveGlass(r: Dp, frostId: String? = null, onClick: () -> Unit): Modifier = liveGlassLc(r, onClick, null, frostId)
+fun Modifier.liveGlass(r: Dp, frostId: String? = null, onClick: () -> Unit): Modifier = liveGlassLc(r, onClick, frostId, null)
 
 // نفس الزر الحي مع ضغطة طويلة اختيارية
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Modifier.liveGlassLc(r: Dp, onClick: () -> Unit, onLongClick: (() -> Unit)?, frostId: String? = null): Modifier {
+fun Modifier.liveGlassLc(r: Dp, onClick: () -> Unit, frostId: String? = null, onLongClick: (() -> Unit)?): Modifier {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val view = androidx.compose.ui.platform.LocalView.current
