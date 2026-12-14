@@ -274,10 +274,10 @@ fun SkipFx(dir: Int, t: Float, at: Offset, rot: Boolean) {
             val lx = if (rot) at.y else at.x
             val ly = if (rot) c.maxHeight - at.x else at.y
             // تقديم: على يسار الإصبع، إرجاع: على يمينه
-            val gap = 40.dp.toPx() + p.width / 2f
+            val gap = 76.dp.toPx() + p.width / 2f   // بعيد عن الإصبع عشان ما يتغطى بتحته
             val hw = p.width / 2f; val hh = p.height / 2f
             val cx = (lx - dir * gap).coerceIn(hw, (c.maxWidth - hw).coerceAtLeast(hw))
-            val cy = ly.coerceIn(hh, (c.maxHeight - hh).coerceAtLeast(hh))
+            val cy = (ly - 26.dp.toPx()).coerceIn(hh, (c.maxHeight - hh).coerceAtLeast(hh))
             layout(c.maxWidth, c.maxHeight) { p.place((cx - hw).toInt(), (cy - hh).toInt()) }
         }.graphicsLayer { alpha = a; scaleX = sIn; scaleY = sIn },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)

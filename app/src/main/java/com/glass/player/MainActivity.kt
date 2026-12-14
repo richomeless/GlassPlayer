@@ -3222,12 +3222,42 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                     GlassButton("⋮", Modifier.width(64.dp), frostId = "more") { uiTick++; buzz(hapticView, false); menuPage = 0; menu = true }
                                     val vis = remember { androidx.compose.animation.core.MutableTransitionState(false) }
                                     vis.targetState = menu
+                                    // الشاشة الكاملة: واجهتك تبقى طولية والفيديو يتدور، فالقائمة (نافذة مستقلة) نلفّها 90° مثل الأزرار
+                                    val menuRot = ctlRot && winPortraitNow
+                                    val menuOff = with(androidx.compose.ui.platform.LocalDensity.current) { 60.dp.roundToPx() }
+                                    val menuPos = remember(menuRot, menuOff) {
+                                        object : androidx.compose.ui.window.PopupPositionProvider {
+                                            override fun calculatePosition(
+                                                anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
+                                                layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: androidx.compose.ui.unit.IntSize
+                                            ): androidx.compose.ui.unit.IntOffset {
+                                                val ltr = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr
+                                                val x: Int; val y: Int
+                                                if (menuRot) {
+                                                    // محور الواجهة المدوّرة: أعلى الزر = يمين الشاشة، ونهاية الصف = أسفل (LTR) أو أعلى (RTL)
+                                                    x = anchorBounds.right - menuOff - popupContentSize.width
+                                                    y = if (ltr) anchorBounds.bottom - popupContentSize.height else anchorBounds.top
+                                                } else {
+                                                    x = if (ltr) anchorBounds.right - popupContentSize.width else anchorBounds.left
+                                                    y = anchorBounds.top + menuOff
+                                                }
+                                                return androidx.compose.ui.unit.IntOffset(
+                                                    x.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
+                                                    y.coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0)))
+                                            }
+                                        }
+                                    }
                                     if (menu || vis.currentState || !vis.isIdle) androidx.compose.ui.window.Popup(
-                                        alignment = Alignment.TopEnd,
-                                        offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { 60.dp.roundToPx() }),
+                                        popupPositionProvider = menuPos,
                                         onDismissRequest = { menu = false },
                                         properties = androidx.compose.ui.window.PopupProperties(focusable = true)
                                     ) {
+                                        Box(Modifier.layout { m, _ ->
+                                            val p = m.measure(Constraints())
+                                            if (menuRot) layout(p.height, p.width) {
+                                                p.placeWithLayer((p.height - p.width) / 2, (p.width - p.height) / 2) { rotationZ = 90f }
+                                            } else layout(p.width, p.height) { p.place(0, 0) }
+                                        }) {
                                         androidx.compose.animation.AnimatedVisibility(
                                             visibleState = vis,
                                             enter = androidx.compose.animation.fadeIn(tween(140)) + androidx.compose.animation.scaleIn(
@@ -3272,6 +3302,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                                         .background(Color.Black.copy(0.8f), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp))
                                             }
                                             }
+                                        }
                                         }
                                     }
                                 }
