@@ -2422,6 +2422,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                         drawRect(Brush.radialGradient(listOf(pal.blob2, Color.Transparent), Offset(size.width * 0.95f, size.height * 0.95f), size.width * 0.9f))
                     })
                     val pagerJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+                    val navBPx = WindowInsets.navigationBars.getBottom(androidx.compose.ui.platform.LocalDensity.current)
                     HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()
                         .pointerInput(Unit) {
                             // التنقل بين المفضلة والقوائم: نتحكم فيه بأنفسنا. ما يبدأ إلا لو السحب أفقي بوضوح،
@@ -2434,8 +2435,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                     if (down.position.x < edgeW || down.position.x > size.width - edgeW) return@awaitEachGesture
                                 }
                                 // أسفل الشاشة (حوالين شريط التنقل): نتجاهل السحب بالكامل عشان سحبة الرجوع للتطبيق السابق ما تقلب القائمة
-                                val navB = androidx.compose.foundation.layout.WindowInsets.navigationBars.getBottom(this)
-                                if (down.position.y > size.height - navB - 40.dp.toPx()) return@awaitEachGesture
+                                                                if (down.position.y > size.height - navBPx - 40.dp.toPx()) return@awaitEachGesture
                                 // لو الصفحة تكمل انزلاقها من سحبة سابقة نمسكها بإصبعنا، وغير كذا (ضغط شريحة) نتجاهل
                                 var caught = false
                                 if (pager.isScrollInProgress) {
