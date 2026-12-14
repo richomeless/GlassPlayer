@@ -1,5 +1,16 @@
 package com.glass.player
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import android.graphics.Bitmap
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
@@ -235,5 +246,42 @@ fun FrostBackdrop(
             val ctlH = if (ctlRotated && full.height > full.width) full.width.toFloat() else full.height.toFloat()
             live.forEach { item -> FrostLayer(item, item.rect!!, origin, full, ctlH, img, { tick }, tvW, tvH, xf) }
         }
+    }
+}
+
+// أثر الضغطتين: ثلاث أسهم تنطلق باتجاه التقديم (يمين) أو الإرجاع (يسار) مع +10 / -10، على كبسولة فروستد جلاس
+fun skipAlpha(t: Float): Float = minOf((t / 0.12f).coerceIn(0f, 1f), ((1f - t) / 0.22f).coerceIn(0f, 1f))
+
+@Composable
+fun SkipFx(dir: Int, t: Float, modifier: Modifier = Modifier) {
+    val a = skipAlpha(t)
+    val sIn = 0.82f + 0.18f * (t / 0.18f).coerceIn(0f, 1f)
+    val label = if (dir > 0) "+10" else "-10"
+    @Composable fun txt() = Text(
+        label, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+        style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(0.5f), Offset(0f, 1f), 6f))
+    )
+    Row(
+        modifier.graphicsLayer { alpha = a; scaleX = sIn; scaleY = sIn }
+            .frostPill(RoundedCornerShape(28.dp)).padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (dir < 0) txt()
+        Row {
+            for (i in 0..2) {
+                val k = if (dir > 0) i else 2 - i     // ترتيب الانطلاق: السهم الأول هو الأقرب لجهة الحركة
+                val p = (t * 1.7f - k * 0.2f).coerceIn(0f, 1f)
+                val pulse = Math.sin(Math.PI * p).toFloat()
+                Box(Modifier.width(11.dp).height(24.dp), contentAlignment = Alignment.Center) {
+                    Icon(IChev, contentDescription = null, tint = Color.White,
+                        modifier = Modifier.requiredSize(26.dp).graphicsLayer {
+                            alpha = 0.3f + 0.7f * pulse
+                            translationX = dir * 10.dp.toPx() * p
+                            scaleX = if (dir < 0) -1f else 1f
+                        })
+                }
+            }
+        }
+        if (dir > 0) txt()
     }
 }

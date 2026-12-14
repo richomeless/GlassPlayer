@@ -1985,7 +1985,13 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     var skipDir by remember { mutableIntStateOf(0) }    // أثر التقديم/الإرجاع: 1 يمين، -1 يسار
     var skipTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(skipDir) { if (skipDir == 0) fSkip = null }
-    LaunchedEffect(skipTick) { if (skipTick > 0) { delay(650); skipDir = 0 } }
+    var skipT by remember { mutableStateOf(0f) }
+    LaunchedEffect(skipTick) {
+        if (skipTick > 0) {
+            androidx.compose.animation.core.animate(0f, 1f, animationSpec = tween(760, easing = androidx.compose.animation.core.LinearEasing)) { v, _ -> skipT = v }
+            skipDir = 0
+        }
+    }
     LaunchedEffect(resumeAsk) { if (resumeAsk > 0L) { delay(9000); resumeAsk = 0L } }
     LaunchedEffect(cur == null) { if (cur == null) hostAct?.window?.let { w -> val lp = w.attributes; lp.screenBrightness = -1f; w.attributes = lp } }
     LaunchedEffect(cur, ui, menu, uiTick) {
@@ -3093,7 +3099,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                         FrostItem(fBar, 22f, if (hud == 1 || hud == 2) 1f else 0f),
                         FrostItem(fSeek, 18f, if (hud == 3) 1f else 0f),
                         FrostItem(fBoost, -1f, boostA),
-                        FrostItem(fSkip, 20f, if (skipDir != 0) 1f else 0f)
+                        FrostItem(fSkip, -1f, if (skipDir != 0) 1f else 0f, { skipAlpha(skipT) })
                     ) + (if (uiAlpha > 0.01f) frostCtl.rects.map { (id, rc) ->
                         FrostItem(rc, frostCtl.corners[id] ?: -1f, 1f, ctlAlpha) {
                             frostCtl.scales[id]?.value
@@ -3117,12 +3123,9 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                 modifier = Modifier.align(Alignment.Center).padding(24.dp))
                         }
                         // أثر التقديم/الإرجاع بالضغطتين
-                        if (skipDir != 0) Box(
+                        if (skipDir != 0) SkipFx(skipDir, skipT,
                             Modifier.align(if (skipDir > 0) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = 36.dp)
-                                .onGloballyPositioned { fSkip = it.boundsInRoot() }
-                                .frostPill(RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 10.dp)
-                        ) { Text(if (skipDir > 0) "+10" else "-10", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,
-                            style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(0.55f), Offset(0f, 1f), 6f))) }
+                                .onGloballyPositioned { fSkip = it.boundsInRoot() })
                         // مؤشر الصوت/السطوع/التقديم أثناء الإيماءات الجانبية
                         if (hud != 0) {
                             if (hud == 3) Box(
