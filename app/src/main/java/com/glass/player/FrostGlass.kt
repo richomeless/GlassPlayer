@@ -12,6 +12,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import android.graphics.Bitmap
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
@@ -256,7 +261,7 @@ fun skipAlpha(t: Float): Float = minOf((t / 0.12f).coerceIn(0f, 1f), ((1f - t) /
 // يُرسم داخل صندوق الواجهة (اللي يتدور مع الفيديو بالشاشة الكاملة)، فالأسهم تتبع الواجهة تلقائياً.
 // at = مكان الإصبع بإحداثيات الشاشة، نحوّله لإحداثيات الصندوق المدوّر لو rot
 @Composable
-fun SkipFx(dir: Int, t: Float, at: Offset, rot: Boolean) {
+fun SkipFx(dir: Int, t: Float, at: Offset, rot: Boolean, sign: Float = 1f) {
     val a = skipAlpha(t)
     val sIn = 0.8f + 0.2f * (t / 0.18f).coerceIn(0f, 1f)
     val label = if (dir > 0) "+10" else "-10"
@@ -271,8 +276,8 @@ fun SkipFx(dir: Int, t: Float, at: Offset, rot: Boolean) {
         Modifier.layout { m, c ->
             val p = m.measure(Constraints())
             // الصندوق المدوّر 90° : نقطة الشاشة (x,y) تصير داخله (y, عرضُ-الشاشة... أي ارتفاعُه - x)
-            val lx = if (rot) at.y else at.x
-            val ly = if (rot) c.maxHeight - at.x else at.y
+            val lx = if (rot) (if (sign > 0f) at.y else c.maxWidth - at.y) else at.x
+            val ly = if (rot) (if (sign > 0f) c.maxHeight - at.x else at.x) else at.y
             // تقديم: على يسار الإصبع، إرجاع: على يمينه
             val gap = 76.dp.toPx() + p.width / 2f   // بعيد عن الإصبع عشان ما يتغطى بتحته
             val hw = p.width / 2f; val hh = p.height / 2f
@@ -311,4 +316,101 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.glassChevron() {
     val round = { width: Float -> androidx.compose.ui.graphics.drawscope.Stroke(width, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round) }
     drawPath(path, Brush.verticalGradient(listOf(Color.White.copy(0.40f), Color.White.copy(0.12f))), style = round(sw))
     drawPath(path, Color.White.copy(alpha = 0.55f), style = round(1.2.dp.toPx()))
+}
+
+// نفس طبقة الفروستد لكن تتبع الثيم: داكن = صبغة سودا خفيفة، فاتح = صبغة بيضا
+fun Modifier.frostTint(shape: Shape, dark: Boolean): Modifier = this
+    .background((if (dark) Color(0xFF14141A) else Color.White).copy(alpha = if (dark) 0.34f else 0.42f), shape)
+    .background(Brush.verticalGradient(listOf(Color.White.copy(if (dark) 0.20f else 0.38f), Color.White.copy(0.03f))), shape)
+    .border(1.dp, Brush.linearGradient(
+        if (dark) listOf(Color.White.copy(0.62f), Color.White.copy(0.10f), Color.White.copy(0.36f))
+        else listOf(Color.White.copy(0.9f), Color.Black.copy(0.06f), Color.White.copy(0.6f))), shape)
+
+// قائمة الضغطة الطويلة (مشاركة / إعادة تسمية / حذف) بفروستد جلاس: لقطة حقيقية من النافذة (PixelCopy) مصغّرة 1/8
+// فتصير ناعمة كتمويه، بتشبع 1.5، ونرسمها خلف القائمة بمكانها الصحيح، وفوقها الصبغة واللمعة والحد.
+@Composable
+fun FrostLongMenu(anchor: Offset, items: List<LongItem>, onDismiss: () -> Unit) {
+    val pal = LocalPal.current
+    val dens = LocalDensity.current
+    val dir = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val gap = with(dens) { 14.dp.roundToPx() }
+    val margin = with(dens) { 8.dp.roundToPx() }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val a by androidx.compose.animation.core.animateFloatAsState(
+        if (shown) 1f else 0f, androidx.compose.animation.core.tween(140), label = "lmA")
+    var snap by remember { mutableStateOf<Bitmap?>(null) }
+    var winSize by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT < 26) return@LaunchedEffect
+        var c: android.content.Context = ctx
+        while (c is android.content.ContextWrapper && c !is android.app.Activity) c = c.baseContext
+        val act = c as? android.app.Activity ?: return@LaunchedEffect
+        val dv = act.window.decorView
+        if (dv.width <= 0 || dv.height <= 0) return@LaunchedEffect
+        val bmp = Bitmap.createBitmap((dv.width / 8).coerceAtLeast(1), (dv.height / 8).coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        try {
+            android.view.PixelCopy.request(act.window, bmp, { r ->
+                if (r == android.view.PixelCopy.SUCCESS) { winSize = IntSize(dv.width, dv.height); snap = bmp }
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+        } catch (_: Throwable) { }
+    }
+    val snapImg = remember(snap) { snap?.asImageBitmap() }
+    val sat = remember { androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.5f) } }
+    val pos = remember(anchor) { mutableStateOf(IntOffset.Zero) }
+    val provider = remember(anchor) {
+        object : androidx.compose.ui.window.PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: IntSize,
+                layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: IntSize
+            ): IntOffset {
+                val ax = Math.round(anchor.x); val ay = Math.round(anchor.y)
+                var x = ax - popupContentSize.width - gap
+                if (x < margin) x = ax + gap
+                x = x.coerceIn(margin, (windowSize.width - popupContentSize.width - margin).coerceAtLeast(margin))
+                val y = (ay - popupContentSize.height / 2)
+                    .coerceIn(margin, (windowSize.height - popupContentSize.height - margin).coerceAtLeast(margin))
+                pos.value = IntOffset(x, y)
+                return IntOffset(x, y)
+            }
+        }
+    }
+    val shape = RoundedCornerShape(24.dp)
+    androidx.compose.ui.window.Popup(
+        popupPositionProvider = provider, onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.PopupProperties(focusable = true)
+    ) {
+        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides dir) {
+            Column(
+                Modifier
+                    .graphicsLayer {
+                        alpha = a
+                        val k = 0.9f + 0.1f * a
+                        scaleX = k; scaleY = k
+                    }
+                    .widthIn(min = 160.dp).width(IntrinsicSize.Max)
+                    .clip(shape)
+                    .drawBehind {
+                        val im = snapImg
+                        if (im != null && winSize.width > 0) drawImage(
+                            im, dstOffset = IntOffset(-pos.value.x, -pos.value.y), dstSize = winSize,
+                            colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(sat),
+                            filterQuality = FilterQuality.High)
+                    }
+                    .frostTint(shape, pal.dark)
+                    .padding(vertical = 6.dp)
+            ) {
+                items.forEach { it ->
+                    Text(
+                        it.label,
+                        color = if (it.danger) Color(0xFFFF6B6B) else pal.text,
+                        fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                        modifier = Modifier.fillMaxWidth().clickable { onDismiss(); it.onClick() }
+                            .padding(horizontal = 20.dp, vertical = 13.dp)
+                    )
+                }
+            }
+        }
+    }
 }

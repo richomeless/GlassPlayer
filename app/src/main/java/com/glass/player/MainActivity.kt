@@ -1986,6 +1986,18 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     var skipTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(skipDir) { if (skipDir == 0) fSkip = null }
     var skipT by remember { mutableStateOf(0f) }
+    // اتجاه تدوير الفيديو بالشاشة الكاملة: +1 جوالك مايل يسار (90° مع عقارب الساعة)، -1 مايل يمين. يلحق المستشعر، والوضع الطولي ما يغيّر شي
+    var fsS by remember { mutableFloatStateOf(1f) }
+    val fsRotA = animateFloatAsState(fsS * 90f, tween(380, easing = FastOutSlowInEasing), label = "fsRot")
+    DisposableEffect(Unit) {
+        val l = object : android.view.OrientationEventListener(ctx) {
+            override fun onOrientationChanged(o: Int) {
+                if (o in 60..120) fsS = -1f else if (o in 240..300) fsS = 1f
+            }
+        }
+        if (l.canDetectOrientation()) l.enable()
+        onDispose { l.disable() }
+    }
     var skipPos by remember { mutableStateOf(Offset.Zero) }
     var skipRot by remember { mutableStateOf(false) }
     LaunchedEffect(skipTick) {
@@ -2370,7 +2382,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     }
 
     libMenu?.let { (ch, pos) ->
-        GlassLongMenu(pos, listOf(
+        FrostLongMenu(pos, listOf(
             LongItem("مشاركة") { shareVideoUri(ctx, ch.url) },
             LongItem("إعادة التسمية") { libRename = ch },
             LongItem("حذف", danger = true) { deleteVideo(ch) }
@@ -2421,6 +2433,9 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                     val edgeW = 32.dp.toPx()
                                     if (down.position.x < edgeW || down.position.x > size.width - edgeW) return@awaitEachGesture
                                 }
+                                // أسفل الشاشة (حوالين شريط التنقل): نتجاهل السحب بالكامل عشان سحبة الرجوع للتطبيق السابق ما تقلب القائمة
+                                val navB = androidx.compose.foundation.layout.WindowInsets.navigationBars.getBottom(this)
+                                if (down.position.y > size.height - navB - 40.dp.toPx()) return@awaitEachGesture
                                 // لو الصفحة تكمل انزلاقها من سحبة سابقة نمسكها بإصبعنا، وغير كذا (ضغط شريحة) نتجاهل
                                 var caught = false
                                 if (pager.isScrollInProgress) {
@@ -2747,15 +2762,15 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                 val tot = ch.position - down.position
                                 // اتجاهات الصورة: بعد التدوير مع عقارب الساعة، فوق الصورة = يمين الجهاز
                                 val rot = full && size.height > size.width
-                                val ay = if (rot) -tot.x else tot.y
-                                val ax = if (rot) tot.y else tot.x
+                                val ay = if (rot) -tot.x * fsS else tot.y
+                                val ax = if (rot) tot.y * fsS else tot.x
                                 if (!moved && tot.getDistance() > viewConfiguration.touchSlop) {
                                     moved = true
                                     val vert = kotlin.math.abs(ay) > kotlin.math.abs(ax)
                                     val limM = panLimit(zoom, size.width.toFloat(), size.height.toFloat())
                                     val canPanDown = zoom > 1.02f && panY < limM.y - 1f
                                     // الإيماءات الجانبية (لو مفعّلة): أقصى اليمين = صوت النظام، أقصى اليسار = السطوع (سحب عمودي)، وأي سحب أفقي = تقديم/تأخير
-                                    val zfx = if (rot) down.position.y / size.height else down.position.x / size.width
+                                    val zfx = if (rot) (if (fsS > 0f) down.position.y / size.height else 1f - down.position.y / size.height) else down.position.x / size.width
                                     val edgeZ = if (zfx > 0.8f) 1 else if (zfx < 0.2f) -1 else 0
                                     if (swipeOn && zoom <= 1.02f && !closing && (!vert || edgeZ != 0)) {
                                         if (!vert) {
@@ -2769,7 +2784,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                         } else {
                                             mode = 5; bBase = curBright()
                                         }
-                                        if (mode >= 4) { hudHold = true; hudFx = if (rot) down.position.y else down.position.x }
+                                        if (mode >= 4) { hudHold = true; hudFx = if (rot) (if (fsS > 0f) down.position.y else size.height - down.position.y) else down.position.x }
                                     }
                                     if (mode >= 4) {
                                         // قرار الإيماءة الجانبية اتخذ: نتخطى إيماءات الشاشة الكاملة والإغلاق
@@ -2931,7 +2946,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                 // عند الإفلات: نكمل للنهاية أو نرجع حسب المسافة والسرعة
                                 val v = vt.calculateVelocity()
                                 val rot = full && size.height > size.width
-                                val vy = if (rot) (if (mode == 2) maxOf(-v.x, v.y) else -v.x) else v.y
+                                val vy = if (rot) (if (mode == 2) maxOf(-v.x * fsS, v.y) else -v.x * fsS) else v.y
                                 val target = when {
                                     vy < -1200f -> 1f
                                     vy > 1200f -> 0f
@@ -3005,7 +3020,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                 val bouncedInDrag = !armed   // الصدمة صارت أثناء السحب، لا نكررها عند الإفلات
                                 val vz = vtZ.calculateVelocity()
                                 val rotNow = full && size.height > size.width
-                                val uVel = (if (rotNow) -vz.x else vz.y) / 450f * 0.45f   // سرعة تغيّر ln(zoom) بالثانية (مخفّفة)
+                                val uVel = (if (rotNow) -vz.x * fsS else vz.y) / 450f * 0.45f   // سرعة تغيّر ln(zoom) بالثانية (مخفّفة)
                                 if (kotlin.math.abs(uVel) > 0.1f) {
                                     val u0 = kotlin.math.ln(zoom)
                                     flingJob[0]?.cancel()
@@ -3032,7 +3047,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                 val z0 = zoom; val x0 = panX; val y0 = panY
                                 // ضغطتين باليمين (25%): +10 ثواني، باليسار (25%): -10 ثواني، وبالوسط (50%): تشغيل/إيقاف (بحسب اتجاه الصورة)
                                 val rotNow = full && size.height > size.width
-                                val fx = if (rotNow) second.position.y / sh else second.position.x / sw
+                                val fx = if (rotNow) (if (fsS > 0f) second.position.y / sh else 1f - second.position.y / sh) else second.position.x / sw
                                 val skip = if (fx > 0.75f) 1 else if (fx < 0.25f) -1 else 0
                                 if (skip != 0) {
                                     player?.let { pl ->
@@ -3086,7 +3101,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                         val q = if (!portrait && full && fpDrag >= 0f) 1f - fp else 0f
                         val k = zoom * limScale.value * (1f - 0.15f * q)
                         scaleX = bx * k; scaleY = by * k
-                        rotationZ = (if (portrait) 90f * fp else 0f) + limShake.value * 0.12f
+                        rotationZ = (if (portrait) fsRotA.value * fp else 0f) + limShake.value * 0.12f
                         translationX = panX + fsNowX() + limShake.value; translationY = panY + q * 0.4f * h + fsNowY()
                     }
                     AmbientGlow(pvRef, vAr, Modifier.graphicsLayer(videoXf), scaleOf = { w, h ->
@@ -3115,7 +3130,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                     val h = if (rot) cs.maxWidth else cs.maxHeight
                     val pl = m.measure(Constraints.fixed(w, h))
                     layout(cs.maxWidth, cs.maxHeight) {
-                        pl.placeWithLayer((cs.maxWidth - w) / 2, (cs.maxHeight - h) / 2) { rotationZ = if (rot) 90f else 0f }
+                        pl.placeWithLayer((cs.maxWidth - w) / 2, (cs.maxHeight - h) / 2) { rotationZ = if (rot) fsRotA.value else 0f }
                     }
                 }) {
                     Box(Modifier.fillMaxSize()) {
@@ -3124,7 +3139,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                 modifier = Modifier.align(Alignment.Center).padding(24.dp))
                         }
                         // أثر التقديم/الإرجاع بالضغطتين
-                        if (skipDir != 0) SkipFx(skipDir, skipT, skipPos, skipRot)
+                        if (skipDir != 0) SkipFx(skipDir, skipT, skipPos, skipRot, fsS)
                         // مؤشر الصوت/السطوع/التقديم أثناء الإيماءات الجانبية
                         if (hud != 0) {
                             if (hud == 3) Box(
@@ -3215,11 +3230,11 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                     .fillMaxWidth().statusBarsPadding().padding(12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
                             ) {
-                                GlassIcon(IBack, Modifier.width(64.dp), frostId = "back") { close() }
+                                GlassIcon(IBack, Modifier.width(52.dp), frostId = "back") { close() }
                                 Text(cleanName(c.name), color = Color.White, maxLines = 1, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 // ثلاث نقاط: الإيماءات (خيار وحد)، السرعة، وضع الخروج (PiP / صوت بالخلفية)، نسبة الشاشة
                                 Box {
-                                    GlassButton("⋮", Modifier.width(64.dp), frostId = "more") { uiTick++; buzz(hapticView, false); menuPage = 0; menu = true }
+                                    GlassButton("⋮", Modifier.width(52.dp), frostId = "more") { uiTick++; buzz(hapticView, false); menuPage = 0; menu = true }
                                 }
                             }
                             Column(
