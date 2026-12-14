@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.drawscope.translate
 import android.graphics.Bitmap
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
@@ -253,18 +254,27 @@ fun FrostBackdrop(
 fun skipAlpha(t: Float): Float = minOf((t / 0.12f).coerceIn(0f, 1f), ((1f - t) / 0.22f).coerceIn(0f, 1f))
 
 @Composable
-fun SkipFx(dir: Int, t: Float, modifier: Modifier = Modifier) {
+fun SkipFx(dir: Int, t: Float, at: Offset, rot: Boolean) {
     val a = skipAlpha(t)
-    val sIn = 0.82f + 0.18f * (t / 0.18f).coerceIn(0f, 1f)
+    val sIn = 0.8f + 0.2f * (t / 0.18f).coerceIn(0f, 1f)
     val label = if (dir > 0) "+10" else "-10"
     @Composable fun txt() = Text(
-        label, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-        style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(0.5f), Offset(0f, 1f), 6f))
+        label, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold,
+        style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(0.45f), Offset(0f, 2f), 8f))
     )
     Row(
-        modifier.graphicsLayer { alpha = a; scaleX = sIn; scaleY = sIn }
-            .frostPill(RoundedCornerShape(28.dp)).padding(horizontal = 18.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Modifier.layout { m, c ->
+            val p = m.measure(Constraints())
+            // تقديم: الأثر على يسار الإصبع، إرجاع: على يمينه (وبالوضع المدوّر نفس الشي على محور الفيديو)
+            val gap = 56.dp.toPx() + p.width / 2f
+            val cx0 = if (rot) at.x else at.x - dir * gap
+            val cy0 = if (rot) at.y - dir * gap else at.y
+            val hw = (if (rot) p.height else p.width) / 2f; val hh = (if (rot) p.width else p.height) / 2f
+            val cx = cx0.coerceIn(hw, (c.maxWidth - hw).coerceAtLeast(hw))
+            val cy = cy0.coerceIn(hh, (c.maxHeight - hh).coerceAtLeast(hh))
+            layout(c.maxWidth, c.maxHeight) { p.place((cx - p.width / 2f).toInt(), (cy - p.height / 2f).toInt()) }
+        }.graphicsLayer { alpha = a; scaleX = sIn; scaleY = sIn; rotationZ = if (rot) 90f else 0f },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (dir < 0) txt()
         Row {
@@ -272,16 +282,28 @@ fun SkipFx(dir: Int, t: Float, modifier: Modifier = Modifier) {
                 val k = if (dir > 0) i else 2 - i     // ترتيب الانطلاق: السهم الأول هو الأقرب لجهة الحركة
                 val p = (t * 1.7f - k * 0.2f).coerceIn(0f, 1f)
                 val pulse = Math.sin(Math.PI * p).toFloat()
-                Box(Modifier.width(11.dp).height(24.dp), contentAlignment = Alignment.Center) {
-                    Icon(IChev, contentDescription = null, tint = Color.White,
-                        modifier = Modifier.requiredSize(26.dp).graphicsLayer {
-                            alpha = 0.3f + 0.7f * pulse
-                            translationX = dir * 10.dp.toPx() * p
-                            scaleX = if (dir < 0) -1f else 1f
-                        })
-                }
+                Box(
+                    Modifier.width(26.dp).height(58.dp).graphicsLayer {
+                        alpha = 0.3f + 0.7f * pulse
+                        translationX = dir * 16.dp.toPx() * p
+                        scaleX = if (dir < 0) -1f else 1f
+                    }.drawBehind { glassChevron() }
+                )
             }
         }
         if (dir > 0) txt()
     }
+}
+
+// سهم زجاجي: ظل ناعم، جسم أبيض شفاف متدرج، ولمعة رفيعة على حافته العليا
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.glassChevron() {
+    val w = size.width; val h = size.height
+    val path = androidx.compose.ui.graphics.Path().apply {
+        moveTo(w * 0.22f, h * 0.12f); lineTo(w * 0.82f, h * 0.5f); lineTo(w * 0.22f, h * 0.88f)
+    }
+    val sw = 10.dp.toPx()
+    val round = { width: Float -> androidx.compose.ui.graphics.drawscope.Stroke(width, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round) }
+    translate(0f, 2.5.dp.toPx()) { drawPath(path, Color.Black.copy(alpha = 0.22f), style = round(sw + 3.dp.toPx())) }
+    drawPath(path, Brush.verticalGradient(listOf(Color.White.copy(0.62f), Color.White.copy(0.26f))), style = round(sw))
+    translate(-1.2.dp.toPx(), -1.4.dp.toPx()) { drawPath(path, Color.White.copy(alpha = 0.85f), style = round(1.6.dp.toPx())) }
 }

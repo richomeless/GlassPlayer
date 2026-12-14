@@ -1986,6 +1986,8 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     var skipTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(skipDir) { if (skipDir == 0) fSkip = null }
     var skipT by remember { mutableStateOf(0f) }
+    var skipPos by remember { mutableStateOf(Offset.Zero) }
+    var skipRot by remember { mutableStateOf(false) }
     LaunchedEffect(skipTick) {
         if (skipTick > 0) {
             androidx.compose.animation.core.animate(0f, 1f, animationSpec = tween(760, easing = androidx.compose.animation.core.LinearEasing)) { v, _ -> skipT = v }
@@ -3037,7 +3039,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                         val d = pl.duration; val t = pl.currentPosition + skip * 10_000L
                                         pl.seekTo(if (d > 0L) t.coerceIn(0L, d) else t.coerceAtLeast(0L))
                                     }
-                                    skipDir = skip; skipTick++
+                                    skipDir = skip; skipPos = second.position; skipRot = rotNow; skipTick++
                                     buzz(hapticView, false)
                                 } else if (zoom > 1.02f) {
                                     // ضغطتين وهو مقرّب: يرجع لحجمه بارتداد خفيف مع هزة
@@ -3099,7 +3101,6 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                         FrostItem(fBar, 22f, if (hud == 1 || hud == 2) 1f else 0f),
                         FrostItem(fSeek, 18f, if (hud == 3) 1f else 0f),
                         FrostItem(fBoost, -1f, boostA),
-                        FrostItem(fSkip, -1f, if (skipDir != 0) 1f else 0f, { skipAlpha(skipT) })
                     ) + (if (uiAlpha > 0.01f) frostCtl.rects.map { (id, rc) ->
                         FrostItem(rc, frostCtl.corners[id] ?: -1f, 1f, ctlAlpha) {
                             frostCtl.scales[id]?.value
@@ -3123,9 +3124,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                 modifier = Modifier.align(Alignment.Center).padding(24.dp))
                         }
                         // أثر التقديم/الإرجاع بالضغطتين
-                        if (skipDir != 0) SkipFx(skipDir, skipT,
-                            Modifier.align(if (skipDir > 0) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = 36.dp)
-                                .onGloballyPositioned { fSkip = it.boundsInRoot() })
+                        if (skipDir != 0) SkipFx(skipDir, skipT, skipPos, skipRot)
                         // مؤشر الصوت/السطوع/التقديم أثناء الإيماءات الجانبية
                         if (hud != 0) {
                             if (hud == 3) Box(
