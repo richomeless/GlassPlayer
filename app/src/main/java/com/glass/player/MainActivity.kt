@@ -1205,7 +1205,7 @@ fun GlassVolume(player: Player, onTouch: () -> Unit, modifier: Modifier = Modifi
 @Composable
 fun GlassButton(text: String, modifier: Modifier = Modifier, frostId: String? = null, onClick: () -> Unit) {
     Box(
-        modifier.height(52.dp).liveGlass(18.dp, frostId, onClick).padding(horizontal = 8.dp),
+        modifier.height(52.dp).liveGlass(26.dp, frostId, onClick).padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center
     ) { Text(text, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1) }
 }
@@ -1271,7 +1271,7 @@ fun GlassSeek(player: Player, onTouch: () -> Unit, modifier: Modifier = Modifier
     val frac = if (dragging) dragFrac else if (dur > 0L) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides LayoutDirection.Ltr) {
         Row(
-            modifier.fillMaxWidth().height(52.dp).glassOrFrost(18.dp, frostId).shimmerBorder(18.dp).padding(horizontal = 16.dp),
+            modifier.fillMaxWidth().height(52.dp).glassOrFrost(26.dp, frostId).shimmerBorder(26.dp).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(fmtDur(if (dragging) (dragFrac * dur).toLong() else pos), color = Color.White, fontSize = 12.sp,
@@ -1408,7 +1408,7 @@ fun loadArtwork(ctx: android.content.Context, uri: String): ByteArray? {
 @Composable
 fun GlassIcon(icon: ImageVector, modifier: Modifier = Modifier, tint: Color = Color.White, frostId: String? = null, onClick: () -> Unit) {
     Box(
-        modifier.height(52.dp).liveGlass(18.dp, frostId, onClick),
+        modifier.height(52.dp).liveGlass(26.dp, frostId, onClick),
         contentAlignment = Alignment.Center
     ) { Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(26.dp)) }
 }
@@ -2821,7 +2821,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                             // الهز يُحسب من حركة الإصبع الفعلية (بدون قص عند بداية/نهاية الفيديو): يستمر طالما السحب مستمر
                                             val si = Math.floorDiv(tRaw - seekBase, 6_000L).toInt()   // هزة كل 6 ثواني تقديم أو ترجيع (نفس كثافة الهزات السابقة مع المدى الأكبر)
                                             if (si != hIdx) { if (hIdx != Int.MIN_VALUE) seekTick(hapticView); hIdx = si }
-                                            hud = 3; hudText = (if (t >= seekBase) "+" else "-") + fmtDur(kotlin.math.abs(t - seekBase)) + "   ·   -" + fmtDur(if (dur > 0L) dur - t else 0L)
+                                            hud = 3; hudText = fmtDur(t) + "   ·   -" + fmtDur(if (dur > 0L) dur - t else 0L)
                                         }
                                     }
                                     ch.consume()
@@ -3220,44 +3220,43 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                 // ثلاث نقاط: الإيماءات (خيار وحد)، السرعة، وضع الخروج (PiP / صوت بالخلفية)، نسبة الشاشة
                                 Box {
                                     GlassButton("⋮", Modifier.width(64.dp), frostId = "more") { uiTick++; buzz(hapticView, false); menuPage = 0; menu = true }
-                                    val vis = remember { androidx.compose.animation.core.MutableTransitionState(false) }
-                                    vis.targetState = menu
-                                    // الشاشة الكاملة: واجهتك تبقى طولية والفيديو يتدور، فالقائمة (نافذة مستقلة) نلفّها 90° مثل الأزرار
-                                    val menuRot = ctlRot && winPortraitNow
-                                    val menuOff = with(androidx.compose.ui.platform.LocalDensity.current) { 60.dp.roundToPx() }
-                                    val menuPos = remember(menuRot, menuOff) {
-                                        object : androidx.compose.ui.window.PopupPositionProvider {
-                                            override fun calculatePosition(
-                                                anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
-                                                layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: androidx.compose.ui.unit.IntSize
-                                            ): androidx.compose.ui.unit.IntOffset {
-                                                val ltr = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr
-                                                val x: Int; val y: Int
-                                                if (menuRot) {
-                                                    // محور الواجهة المدوّرة: أعلى الزر = يمين الشاشة، ونهاية الصف = أسفل (LTR) أو أعلى (RTL)
-                                                    x = anchorBounds.right - menuOff - popupContentSize.width
-                                                    y = if (ltr) anchorBounds.bottom - popupContentSize.height else anchorBounds.top
-                                                } else {
-                                                    x = if (ltr) anchorBounds.right - popupContentSize.width else anchorBounds.left
-                                                    y = anchorBounds.top + menuOff
-                                                }
-                                                return androidx.compose.ui.unit.IntOffset(
-                                                    x.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
-                                                    y.coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0)))
-                                            }
+                                }
+                            }
+                            Column(
+                                Modifier.align(Alignment.BottomCenter).graphicsLayer { translationY = (1f - uiAlpha) * 28.dp.toPx() }
+                                    .fillMaxWidth().navigationBarsPadding().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                            player?.let { GlassSeek(it, { uiTick++ }, frostId = "seek") }
+                            }
+                            // زر التشغيل/الإيقاف بمنتصف الشاشة
+                            PlayButton(playing, Modifier.align(Alignment.Center), if (winPortraitNow) 62.dp else 88.dp, frostId = "play") {
+                                buzz(hapticView, false)
+                                uiTick++
+                                player?.let { if (it.isPlaying) it.pause() else it.play() }
+                            }
+                            val vis = remember { androidx.compose.animation.core.MutableTransitionState(false) }
+                            vis.targetState = menu
+                            LaunchedEffect(menu) { while (menu) { delay(1500); uiTick++ } }
+                            if (menu || vis.currentState || !vis.isIdle) {
+                                var menuBox by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+                                // خلفية شفافة تلتقط اللمسة خارج القائمة وتقفلها
+                                Box(Modifier.fillMaxSize().clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) { menu = false })
+                                Box(Modifier.fillMaxSize().onGloballyPositioned { menuBox = it }) {
+                                    // القائمة داخل نفس الصندوق المدوّر: تحت زر ⋮ مباشرة وبمحاذاته، وتلحق اتجاه الواجهة بالشاشة الكاملة
+                                    Box(Modifier.layout { m, c ->
+                                        val p = m.measure(androidx.compose.ui.unit.Constraints())
+                                        val bc = frostCtl.coords["more"]; val mb = menuBox
+                                        val ltr = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr
+                                        var px = 0f; var py = 0f
+                                        if (bc != null && mb != null && bc.isAttached && mb.isAttached) {
+                                            val o = mb.localPositionOf(bc, Offset(if (ltr) bc.size.width.toFloat() else 0f, bc.size.height.toFloat()))
+                                            px = o.x; py = o.y
                                         }
-                                    }
-                                    if (menu || vis.currentState || !vis.isIdle) androidx.compose.ui.window.Popup(
-                                        popupPositionProvider = menuPos,
-                                        onDismissRequest = { menu = false },
-                                        properties = androidx.compose.ui.window.PopupProperties(focusable = true)
-                                    ) {
-                                        Box(Modifier.layout { m, _ ->
-                                            val p = m.measure(Constraints())
-                                            if (menuRot) layout(p.height, p.width) {
-                                                p.placeWithLayer((p.height - p.width) / 2, (p.width - p.height) / 2) { rotationZ = 90f }
-                                            } else layout(p.width, p.height) { p.place(0, 0) }
-                                        }) {
+                                        val x = (if (ltr) px - p.width else px).coerceIn(0f, (c.maxWidth - p.width).toFloat().coerceAtLeast(0f))
+                                        val y = (py + 8.dp.toPx()).coerceIn(0f, (c.maxHeight - p.height).toFloat().coerceAtLeast(0f))
+                                        layout(c.maxWidth, c.maxHeight) { p.place(x.toInt(), y.toInt()) }
+                                    }) {
                                         androidx.compose.animation.AnimatedVisibility(
                                             visibleState = vis,
                                             enter = androidx.compose.animation.fadeIn(tween(140)) + androidx.compose.animation.scaleIn(
@@ -3269,7 +3268,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                         ) {
                                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                             Row(
-                                                Modifier.background(Color.Black.copy(0.55f), RoundedCornerShape(26.dp)).glass(26.dp).padding(6.dp),
+                                                Modifier.glassOrFrost(26.dp, "menu").padding(6.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 if (menuPage == 0) {
@@ -3303,22 +3302,8 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                                             }
                                             }
                                         }
-                                        }
                                     }
                                 }
-                            }
-                            Column(
-                                Modifier.align(Alignment.BottomCenter).graphicsLayer { translationY = (1f - uiAlpha) * 28.dp.toPx() }
-                                    .fillMaxWidth().navigationBarsPadding().padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                            player?.let { GlassSeek(it, { uiTick++ }, frostId = "seek") }
-                            }
-                            // زر التشغيل/الإيقاف بمنتصف الشاشة
-                            PlayButton(playing, Modifier.align(Alignment.Center), if (winPortraitNow) 62.dp else 88.dp, frostId = "play") {
-                                buzz(hapticView, false)
-                                uiTick++
-                                player?.let { if (it.isPlaying) it.pause() else it.play() }
                             }
                             }
                         }
