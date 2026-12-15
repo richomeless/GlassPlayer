@@ -2313,7 +2313,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                 val s = PhotosPicker.create(tok)
                 sid = s.id
                 prepMsg = "اختر الفيديو من Google Photos وبعدها ارجع هنا"
-                ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(s.pickerUri + "/autoclose")))
+                ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(s.pickerUri + "/autoclose")))
                 if (!PhotosPicker.waitPicked(tok, s)) {
                     Toast.makeText(ctx, "انتهت مهلة الاختيار", Toast.LENGTH_LONG).show(); return@launch
                 }
