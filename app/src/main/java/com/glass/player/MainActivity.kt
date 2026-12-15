@@ -735,7 +735,7 @@ fun SettingsDialog(mode: Int, style: Int, onMode: (Int) -> Unit, onStyle: (Int) 
                 CompositionLocalProvider(LocalPal provides sn.pal) {
                     SettingsBody(sn.mode, sn.style, {}, {},
                         hapAll, hapList, hapVideo, hapScroll, {}, {}, {}, {},
-                        hapOpen, {}, {}, {}, {}, {}, scroll, view)
+                        hapOpen, {}, {}, {}, {}, {}, {}, scroll, view)
                 }
             }
         }
