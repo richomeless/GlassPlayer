@@ -1852,6 +1852,10 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     // تجهيز فيديو Google Photos: null = ما في تجهيز، سالب = تقدم مجهول، 0..1 = نسبة النسخ
     var prep by remember { mutableStateOf<Float?>(null) }
     var prepMsg by remember { mutableStateOf("جاري تجهيز الفيديو") }
+    // فيديوهات Google Photos المختارة (الروابط والتوكن صالحين حوالي ساعة)
+    var photoList by remember { mutableStateOf<List<PickedVideo>>(emptyList()) }
+    var photoListAt by remember { mutableStateOf(0L) }
+    var showPhotoList by remember { mutableStateOf(false) }
     var prepJob by remember { mutableStateOf<Job?>(null) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { hasPerm = it }
     val pickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
@@ -2317,13 +2321,15 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                 if (!PhotosPicker.waitPicked(tok, s)) {
                     Toast.makeText(ctx, "انتهت مهلة الاختيار", Toast.LENGTH_LONG).show(); return@launch
                 }
-                prepMsg = "جاري فتح الفيديو"
-                val v = PhotosPicker.firstVideo(tok, s.id)
-                if (v == null) { Toast.makeText(ctx, "ما اخترت فيديو", Toast.LENGTH_LONG).show(); return@launch }
-                trace("photos stream ${v.title}")
+                prepMsg = "جاري تحميل قائمة الفيديوهات"
+                val vs = PhotosPicker.videos(tok, s.id)
+                if (vs.isEmpty()) { Toast.makeText(ctx, "ما اخترت فيديو", Toast.LENGTH_LONG).show(); return@launch }
+                trace("photos picked ${vs.size} videos")
                 PhotosAuth.token = tok
+                photoList = vs
+                photoListAt = System.currentTimeMillis()
                 prep = null
-                start(Channel(v.title, v.url))
+                if (vs.size == 1) start(Channel(vs[0].title, vs[0].url)) else showPhotoList = true
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -3514,7 +3520,12 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         },
         onAddLink = { showSettings = false; showAdd = true },
         onOpenFile = { showSettings = false; pickLauncher.launch(arrayOf("video/*")) },
-        onOpenPhotos = { showSettings = false; startPhotosPicker() },
+        onOpenPhotos = {
+            showSettings = false
+            // لو عندنا قائمة مختارة وما انتهت صلاحيتها (ساعة) نفتحها، وفيها زر لاختيار جديد
+            if (photoList.isNotEmpty() && System.currentTimeMillis() - photoListAt < 55 * 60_000L) showPhotoList = true
+            else startPhotosPicker()
+        },
         onLogs = { pullLogs() },
         onClose = { showSettings = false }
     )
@@ -3530,6 +3541,25 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
             confirmButton = { TextButton(onClick = { prepJob?.cancel(); prep = null }) { Text("إلغاء") } }
         )
     }
+
+    if (showPhotoList) AlertDialog(
+        onDismissRequest = { showPhotoList = false },
+        title = { Text("فيديوهات Google Photos (${photoList.size})") },
+        text = {
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                itemsIndexed(photoList) { _, v ->
+                    Text(
+                        v.title, maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { showPhotoList = false; start(Channel(v.title, v.url)) }
+                            .padding(vertical = 12.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showPhotoList = false; startPhotosPicker() }) { Text("اختيار جديد") } },
+        dismissButton = { TextButton(onClick = { showPhotoList = false }) { Text("إغلاق") } }
+    )
 
     if (showAdd) AlertDialog(
         onDismissRequest = { showAdd = false },
