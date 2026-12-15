@@ -1851,6 +1851,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     var pendingOpen by remember { mutableStateOf<android.net.Uri?>(null) }
     // تجهيز فيديو Google Photos: null = ما في تجهيز، سالب = تقدم مجهول، 0..1 = نسبة النسخ
     var prep by remember { mutableStateOf<Float?>(null) }
+    var prepMsg by remember { mutableStateOf("جاري تجهيز الفيديو") }
     var prepJob by remember { mutableStateOf<Job?>(null) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { hasPerm = it }
     val pickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
@@ -1862,6 +1863,20 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     // استيراد فيديو من Google Photos (يشمل الفيديوهات اللي على السحابة بس): منتقي الصور والفيديو تبع النظام
     val photoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u ->
         if (u != null) pendingOpen = u
+    }
+    // نتيجة شاشة موافقة Google (أول مرة بس) لصلاحية Google Photos Picker
+    val authHold = remember { java.util.concurrent.atomic.AtomicReference<((String?) -> Unit)?>(null) }
+    val authLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        val cb = authHold.getAndSet(null)
+        var tok: String? = null
+        try {
+            tok = com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(ctx)
+                .getAuthorizationResultFromIntent(r.data).accessToken
+        } catch (e: Throwable) {
+            trace("photos auth result", e)
+            Toast.makeText(ctx, "تعذّر تسجيل الدخول لـ Google Photos: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+        cb?.invoke(tok)
     }
     LaunchedEffect(Unit) { if (!hasPerm) permLauncher.launch(videoPerm()) }
     var hapAll by remember { mutableStateOf(store.hapAll()) }
@@ -2259,6 +2274,66 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
             prep = null
             if (f != null) start(Channel(title, f))
             else Toast.makeText(ctx, "تعذّر تجهيز الفيديو", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // توكن Google Photos Picker (يطلب موافقة المستخدم أول مرة بس)
+    suspend fun photosToken(): String? = kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
+        val req = com.google.android.gms.auth.api.identity.AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(com.google.android.gms.common.api.Scope(PhotosPicker.SCOPE))).build()
+        com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(ctx).authorize(req)
+            .addOnSuccessListener { res ->
+                if (res.hasResolution()) {
+                    authHold.set { t -> if (cont.isActive) cont.resumeWith(Result.success(t)) }
+                    try {
+                        authLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(res.pendingIntent!!.intentSender).build())
+                    } catch (e: Throwable) {
+                        authHold.set(null); trace("photos auth launch", e)
+                        if (cont.isActive) cont.resumeWith(Result.success(null))
+                    }
+                } else if (cont.isActive) cont.resumeWith(Result.success(res.accessToken))
+            }
+            .addOnFailureListener { e ->
+                trace("photos authorize", e)
+                Toast.makeText(ctx, "تعذّر تسجيل الدخول لـ Google Photos: ${e.message}", Toast.LENGTH_LONG).show()
+                if (cont.isActive) cont.resumeWith(Result.success(null))
+            }
+    }
+
+    // اختيار فيديو من Google Photos (Picker API) وبثه مباشرة من السحابة بدون تنزيل
+    fun startPhotosPicker() {
+        prepJob?.cancel()
+        prepJob = scope.launch {
+            var tok: String? = null
+            var sid: String? = null
+            try {
+                prepMsg = "جاري الاتصال بـ Google Photos"; prep = -1f
+                tok = photosToken()
+                if (tok == null) return@launch
+                val s = PhotosPicker.create(tok)
+                sid = s.id
+                prepMsg = "اختر الفيديو من Google Photos وبعدها ارجع هنا"
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(s.pickerUri + "/autoclose")))
+                if (!PhotosPicker.waitPicked(tok, s)) {
+                    Toast.makeText(ctx, "انتهت مهلة الاختيار", Toast.LENGTH_LONG).show(); return@launch
+                }
+                prepMsg = "جاري فتح الفيديو"
+                val v = PhotosPicker.firstVideo(tok, s.id)
+                if (v == null) { Toast.makeText(ctx, "ما اخترت فيديو", Toast.LENGTH_LONG).show(); return@launch }
+                trace("photos stream ${v.title}")
+                PhotosAuth.token = tok
+                prep = null
+                start(Channel(v.title, v.url))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                trace("photos picker", e)
+                Toast.makeText(ctx, "Google Photos: ${e.message}", Toast.LENGTH_LONG).show()
+            } finally {
+                prep = null; prepMsg = "جاري تجهيز الفيديو"
+                val t = tok; val id = sid
+                if (t != null && id != null) Thread { PhotosPicker.delete(t, id) }.start()
+            }
         }
     }
 
@@ -3439,7 +3514,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         },
         onAddLink = { showSettings = false; showAdd = true },
         onOpenFile = { showSettings = false; pickLauncher.launch(arrayOf("video/*")) },
-        onOpenPhotos = { showSettings = false; photoLauncher.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+        onOpenPhotos = { showSettings = false; startPhotosPicker() },
         onLogs = { pullLogs() },
         onClose = { showSettings = false }
     )
@@ -3447,7 +3522,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     prep?.let { pr ->
         AlertDialog(
             onDismissRequest = { prepJob?.cancel(); prep = null },
-            title = { Text("جاري تجهيز الفيديو") },
+            title = { Text(prepMsg) },
             text = {
                 if (pr >= 0f) LinearProgressIndicator(progress = { pr }, modifier = Modifier.fillMaxWidth())
                 else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())

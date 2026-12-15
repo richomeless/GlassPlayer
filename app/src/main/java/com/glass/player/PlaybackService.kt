@@ -60,8 +60,13 @@ class PlaybackService : MediaSessionService() {
         // فيديو جاي من المتصفح الداخلي: نضيف Referer/Origin/الكوكيز لكل طلب (مقاطع m3u8 تشتغل زي المتصفح)
         val upstream = DefaultDataSource.Factory(this, http)
         val withHeaders = ResolvingDataSource.Factory(upstream, ResolvingDataSource.Resolver { spec ->
-            val h = WebHeaders.forUrl(spec.uri.toString())
-            if (h == null) spec else spec.withAdditionalHeaders(h)
+            val u = spec.uri.toString()
+            val pa = PhotosAuth.headerFor(u)   // فيديو Google Photos (Picker API): توكن الدخول فقط
+            if (pa != null) spec.withAdditionalHeaders(pa)
+            else {
+                val h = WebHeaders.forUrl(u)
+                if (h == null) spec else spec.withAdditionalHeaders(h)
+            }
         })
         val player = ExoPlayer.Builder(this, renderers, DefaultMediaSourceFactory(withHeaders))
             .setAudioAttributes(

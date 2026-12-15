@@ -68,6 +68,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.guava:guava:33.3.1-android")
+    // تسجيل الدخول/الصلاحية لـ Google Photos Picker API (بدون كلمات سر داخل التطبيق)
+    implementation("com.google.android.gms:play-services-auth:21.3.0")
 
     val media3 = "1.5.1"
     implementation("androidx.media3:media3-exoplayer:$media3")
