@@ -547,7 +547,7 @@ fun SettingsBody(mode: Int, style: Int, onMode: (Int) -> Unit, onStyle: (Int) ->
                  hapAll: Boolean, hapList: Boolean, hapVideo: Boolean, hapScroll: Boolean,
                  onHapAll: (Boolean) -> Unit, onHapList: (Boolean) -> Unit, onHapVideo: (Boolean) -> Unit, onHapScroll: (Boolean) -> Unit,
                  hapOpen: Boolean, onHapOpen: (Boolean) -> Unit,
-                 onAddLink: () -> Unit, onOpenFile: () -> Unit, onLogs: () -> Unit, onClose: () -> Unit,
+                 onAddLink: () -> Unit, onOpenFile: () -> Unit, onOpenPhotos: () -> Unit, onLogs: () -> Unit, onClose: () -> Unit,
                  scroll: ScrollState, view: View) {
     val pal = LocalPal.current
     val myOk = Build.VERSION.SDK_INT >= 31
@@ -604,6 +604,8 @@ fun SettingsBody(mode: Int, style: Int, onMode: (Int) -> Unit, onStyle: (Int) ->
                     Spacer(Modifier.height(28.dp))
                     SettingAction("فتح ملف فيديو", onOpenFile)
                     Spacer(Modifier.height(10.dp))
+                    SettingAction("استيراد من Google Photos", onOpenPhotos)
+                    Spacer(Modifier.height(10.dp))
                     SettingAction("فتح رابط فيديو", onAddLink)
                     Spacer(Modifier.height(10.dp))
                     SettingAction("سحب السجل (Logs)", onLogs)
@@ -620,7 +622,7 @@ fun SettingsBody(mode: Int, style: Int, onMode: (Int) -> Unit, onStyle: (Int) ->
 fun SettingsDialog(mode: Int, style: Int, onMode: (Int) -> Unit, onStyle: (Int) -> Unit,
                    hapAll: Boolean, hapList: Boolean, hapVideo: Boolean, hapScroll: Boolean,
                    onHapAll: (Boolean) -> Unit, onHapList: (Boolean) -> Unit, onHapVideo: (Boolean) -> Unit, onHapScroll: (Boolean) -> Unit,
-                   onAddLink: () -> Unit, onOpenFile: () -> Unit, onLogs: () -> Unit, onClose: () -> Unit) {
+                   onAddLink: () -> Unit, onOpenFile: () -> Unit, onOpenPhotos: () -> Unit, onLogs: () -> Unit, onClose: () -> Unit) {
     val pal = LocalPal.current
     val scheme = MaterialTheme.colorScheme
     val view = androidx.compose.ui.platform.LocalView.current
@@ -663,7 +665,7 @@ fun SettingsDialog(mode: Int, style: Int, onMode: (Int) -> Unit, onStyle: (Int) 
     ) {
         SettingsBody(mode, style, { m -> revealThen(0) { onMode(m) } }, { st -> revealThen(1) { onStyle(st) } },
             hapAll, hapList, hapVideo, hapScroll, onHapAll, onHapList, onHapVideo, onHapScroll,
-                    hapOpen, { hapOpen = it }, onAddLink, onOpenFile, onLogs, onClose, scroll, view)
+                    hapOpen, { hapOpen = it }, onAddLink, onOpenFile, onOpenPhotos, onLogs, onClose, scroll, view)
         val sn = snap
         if (sn != null) Box(
             Modifier.fillMaxSize()
@@ -1801,6 +1803,10 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
             try { ctx.contentResolver.takePersistableUriPermission(u, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
             pendingOpen = u
         }
+    }
+    // استيراد فيديو من Google Photos (يشمل الفيديوهات اللي على السحابة بس): منتقي الصور والفيديو تبع النظام
+    val photoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u ->
+        if (u != null) pendingOpen = u
     }
     LaunchedEffect(Unit) { if (!hasPerm) permLauncher.launch(videoPerm()) }
     var hapAll by remember { mutableStateOf(store.hapAll()) }
@@ -3364,6 +3370,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         },
         onAddLink = { showSettings = false; showAdd = true },
         onOpenFile = { showSettings = false; pickLauncher.launch(arrayOf("video/*")) },
+        onOpenPhotos = { showSettings = false; photoLauncher.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
         onLogs = { pullLogs() },
         onClose = { showSettings = false }
     )

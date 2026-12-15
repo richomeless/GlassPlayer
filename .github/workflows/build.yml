@@ -23,8 +23,9 @@ jobs:
         with:
           gradle-version: 8.10.2
 
-      # خطوط Glass IPTV (Instrument Sans + Tektur): لو ما حطيتها بنفسك في app/src/main/res/font
-      # نحاول نسحبها من مستودع GlassIPTV (يشتغل لو المستودع عام). وبدونها التطبيق يستخدم خط النظام.
+      # Glass IPTV fonts (Instrument Sans + Tektur): if they are not already in app/src/main/res/font,
+      # try to fetch them from the GlassIPTV repo (works if the repo is public).
+      # Without them the app falls back to the system font.
       - name: Fonts (optional)
         env:
           GIT_TERMINAL_PROMPT: "0"
@@ -48,7 +49,7 @@ jobs:
           name: GlassPlayer
           path: app/build/outputs/apk/release/app-release.apk
 
-      # كل بناء = release جديد برقم إصداره، والقديمة تبقى
+      # Every build publishes a new release tagged with its run number; older releases are kept
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}

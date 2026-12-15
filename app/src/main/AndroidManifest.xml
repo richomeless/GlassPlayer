@@ -57,6 +57,25 @@
             </intent-filter>
         </activity>
 
+        <!-- استقبال فيديو مشارَك من Google Photos والمعرض (مشاركة ← Glass Player): بدون شاشة، يحوّله لـ MainActivity -->
+        <activity
+            android:name=".ShareReceiverActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:excludeFromRecents="true"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
+
         <!-- تحميل الفيديوهات (روابط مباشرة + m3u8) -->
         <service
             android:name=".DownloadService"
