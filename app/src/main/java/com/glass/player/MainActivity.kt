@@ -138,6 +138,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -1758,6 +1759,57 @@ fun loadFolders(ctx: Context): List<String> {
     return set.toList()
 }
 
+// فيديو جاي من Google Photos (مشاركة أو منتقي الصور): مزوّد الصور أحياناً يعطي مجرى بيانات ما يتحرك فيه أو يتأخر،
+// فيتعلق المشغّل بشاشة سودة بدون خطأ. فننسخه لكاش التطبيق ونشغّله كملف محلي عادي.
+fun needsCopy(u: android.net.Uri): Boolean {
+    if (u.scheme != "content") return false
+    val a = u.authority ?: return false
+    return a.contains("photos") || (a == "media" && (u.path ?: "").startsWith("/picker"))
+}
+
+// ينسخ الرابط لـ cache/ext ويرجّع رابط الملف (أو null لو فشل). onProgress من 0 إلى 1 (ما نناديه لو الحجم مجهول).
+suspend fun copyToCache(ctx: Context, u: android.net.Uri, onProgress: (Float) -> Unit): String? = withContext(Dispatchers.IO) {
+    val dir = java.io.File(ctx.cacheDir, "ext").apply { mkdirs() }
+    val out = java.io.File(dir, "v${Math.abs(u.toString().hashCode())}.mp4")
+    try {
+        val total = try { ctx.contentResolver.openAssetFileDescriptor(u, "r")?.use { it.length } ?: -1L } catch (_: Throwable) { -1L }
+        if (out.exists() && out.length() > 0L && (total <= 0L || out.length() == total)) {
+            out.setLastModified(System.currentTimeMillis())
+            trace("ext copy reuse ${out.name} ${out.length()} bytes")
+            return@withContext android.net.Uri.fromFile(out).toString()
+        }
+        trace("ext copy start total=$total uri=${u.toString().take(120)}")
+        val ok = ctx.contentResolver.openInputStream(u)?.use { ins ->
+            out.outputStream().use { os ->
+                val buf = ByteArray(256 * 1024)
+                var done = 0L
+                var last = -1f
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    os.write(buf, 0, n)
+                    done += n
+                    ensureActive()
+                    if (total > 0L) {
+                        val pr = (done.toFloat() / total).coerceIn(0f, 1f)
+                        if (pr - last >= 0.01f) { onProgress(pr); last = pr }
+                    }
+                }
+                true
+            }
+        } ?: false
+        if (!ok || out.length() == 0L) { out.delete(); return@withContext null }
+        // نبقي آخر 3 نسخ بس عشان ما يمتلي التخزين
+        dir.listFiles()?.filter { it != out }?.sortedByDescending { it.lastModified() }?.drop(2)?.forEach { it.delete() }
+        trace("ext copy done ${out.length()} bytes")
+        android.net.Uri.fromFile(out).toString()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        out.delete(); throw e
+    } catch (e: Throwable) {
+        out.delete(); trace("ext copy failed", e); null
+    }
+}
+
 // اسم الفيديو لما يجي من منتقي الملفات أو من تطبيق ثاني
 fun displayName(ctx: Context, u: android.net.Uri): String {
     try {
@@ -1797,6 +1849,9 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     var cur by remember { mutableStateOf<Channel?>(null) }
     var hasPerm by remember { mutableStateOf(hasVideoPerm(ctx)) }
     var pendingOpen by remember { mutableStateOf<android.net.Uri?>(null) }
+    // تجهيز فيديو Google Photos: null = ما في تجهيز، سالب = تقدم مجهول، 0..1 = نسبة النسخ
+    var prep by remember { mutableStateOf<Float?>(null) }
+    var prepJob by remember { mutableStateOf<Job?>(null) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { hasPerm = it }
     val pickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
         if (u != null) {
@@ -2061,11 +2116,12 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                 if (isPlaying) error = null
             }
             override fun onPlaybackStateChanged(state: Int) {
+                trace("playbackState=$state")
                 // انتهى الفيديو: نظهر الأزرار عشان تعيده أو ترجع
                 if (state == Player.STATE_ENDED) ui = true
             }
             override fun onPlayerError(e: PlaybackException) {
-                trace("onPlayerError ${e.errorCodeName}: ${e.message}")
+                trace("onPlayerError ${e.errorCodeName}: ${e.message}", e)
                 error = "تعذّر تشغيل الفيديو (${e.errorCodeName})"
             }
             override fun onVideoSizeChanged(size: VideoSize) {
@@ -2193,6 +2249,19 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         }
     }
 
+    // فتح فيديو خارجي: روابط Google Photos تنتسخ لكاش التطبيق أول (مع شريط تقدم)، والباقي يشتغل مباشرة
+    fun openExt(u: android.net.Uri, title: String) {
+        if (!needsCopy(u)) { start(Channel(title, u.toString())); return }
+        prepJob?.cancel()
+        prepJob = scope.launch {
+            prep = -1f
+            val f = copyToCache(ctx, u) { pr -> prep = pr }
+            prep = null
+            if (f != null) start(Channel(title, f))
+            else Toast.makeText(ctx, "تعذّر تجهيز الفيديو", Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun setQuality(o: TrackSelectionOverride?, h: Int?) {
         player?.let { p ->
             val b = p.trackSelectionParameters.buildUpon()
@@ -2293,12 +2362,12 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     LaunchedEffect(extUri, player) {
         if (extUri != null && player != null) {
             val bt = BrowserBridge.title; BrowserBridge.title = null
-            start(Channel(bt ?: displayName(ctx, extUri), extUri.toString())); onExtUri()
+            openExt(extUri, bt ?: displayName(ctx, extUri)); onExtUri()
         }
     }
     LaunchedEffect(pendingOpen, player) {
         val u = pendingOpen
-        if (u != null && player != null) { start(Channel(displayName(ctx, u), u.toString())); pendingOpen = null }
+        if (u != null && player != null) { openExt(u, displayName(ctx, u)); pendingOpen = null }
     }
     // فيديو اختاره المستخدم من المتصفح الداخلي: يشتغل بنفس المشغّل بدون شاشة ثانية
     SideEffect {
@@ -3374,6 +3443,18 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
         onLogs = { pullLogs() },
         onClose = { showSettings = false }
     )
+
+    prep?.let { pr ->
+        AlertDialog(
+            onDismissRequest = { prepJob?.cancel(); prep = null },
+            title = { Text("جاري تجهيز الفيديو") },
+            text = {
+                if (pr >= 0f) LinearProgressIndicator(progress = { pr }, modifier = Modifier.fillMaxWidth())
+                else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            },
+            confirmButton = { TextButton(onClick = { prepJob?.cancel(); prep = null }) { Text("إلغاء") } }
+        )
+    }
 
     if (showAdd) AlertDialog(
         onDismissRequest = { showAdd = false },
