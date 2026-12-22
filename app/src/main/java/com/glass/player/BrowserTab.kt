@@ -449,7 +449,7 @@ fun BoxScope.BrowserBar(
             Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
                 // خلفية شبه معتمة بدل التمويه الحي: تمويه صفحة الويب الشغالة كان يسبب وميض أسود
                 Box(Modifier.matchParentSize().background(pal.bg1.copy(alpha = 0.88f), shape))
-                Box(Modifier.matchParentSize().background(pal.glassFill, shape).border(1.dp, pal.glassStroke, shape))
+                Box(Modifier.matchParentSize().glassRim(shape, pal.dark))
                 Row(
                     Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp)
                         // سحب أفقي على المستطيل: لليسار = النافذة الأعلى، لليمين = الأدنى. ونمنع سحب الحقل لتمرير الرابط

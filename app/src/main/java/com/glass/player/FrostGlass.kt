@@ -26,7 +26,6 @@ import android.graphics.Shader
 import android.os.Build
 import android.view.TextureView
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -46,6 +45,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -72,67 +75,120 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 
 // ───────────────────────────────────────────────────────────────────────────────
-// فروستد جلاس بنفس وصفة HushGram (GlassTabBar): خلفية حقيقية مموّهة + رفع تشبع 1.5 + صبغة داكنة
-// + لمعة (sheen) من فوق لتحت + حد رفيع + ثني الحافة (rim) بشيدر يعكس الخلفية قرب الأطراف.
+// زجاج بوصفة Nagram (تيليجرام، رخصة GPL، github.com/NextAlone/Nagram):
+// بلور 6dp ← تشبع ×3 ← عدسة انكسار (liquid_glass_shader.agsl) ← صبغة 85% ← لمعة حواف هلالية.
 // ───────────────────────────────────────────────────────────────────────────────
 
-private const val SNAP_W = 192
-private const val SNAP_H = 108
-private const val SNAP_MS = 33L          // نفس RECORD_EVERY_MS في HushGram (~30 لقطة بالثانية)
-private const val SATURATION = 1.5f      // نفس تشبع HushGram
-private const val BLUR_DP = 12f
-private const val PAD_DP = 28f           // الخلفية تمتد خارج الشكل عشان التمويه ما يخفت عند الحواف
-private const val RIM_BAND = 0.42f       // عمق شريط الثني من الحافة (نسبة من نص الارتفاع) = RIM_BAND في HushGram
+private const val SNAP_W = 480
+private const val SNAP_H = 270
+private const val SNAP_MS = 33L
+private const val SATURATION = 3f
+private const val BLUR_DP = 6f
+private const val PAD_DP = 28f
+private const val THICKNESS_DP = 11f
+private const val REFRACT_INDEX = 1.5f
+private const val REFRACT_INTENSITY = 1.5f   // 0.75 × (150% ÷ 75)
+private const val REFRACT_ANGLE = 0f
+const val GLASS_TINT_ALPHA = 0.85f
+val GlassTintDark = Color(0xFF1A1A1B)
 
-// نفس RIM_SHADER في GlassLens.java: داخل الشريط تنعكس الخلفية على حافته الداخلية، فتبان الحافة كحافة زجاج حقيقية
-private const val RIM_SRC = """
-uniform shader content;
-uniform float4 box;
-uniform float radius;
-uniform float band;
-half4 main(float2 p) {
-  float2 mid = (box.xy + box.zw) * 0.5;
-  float2 hs = (box.zw - box.xy) * 0.5;
-  float2 q = abs(p - mid) - (hs - float2(radius));
-  float d = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-  float inside = clamp(0.5 - d, 0.0, 1.0);
-  if (inside <= 0.0) return half4(0.0);
-  float2 side = sign(p - mid);
-  float2 normal = q.x > 0.0 && q.y > 0.0 ? normalize(q) * side
-      : (q.x > q.y ? float2(side.x, 0.0) : float2(0.0, side.y));
-  float depth = max(0.0, -d);
-  float2 source = depth < band ? p - normal * (2.0 * (band - depth)) : p;
-  return content.eval(source) * inside;
+private const val LENS_SRC = """
+uniform shader img;
+
+uniform float2 center;
+uniform float2 size;
+uniform float4 radius;
+uniform float thickness;
+uniform float refract_index;
+uniform float refract_intensity;
+uniform float refract_angle;
+uniform float4 foreground_color_premultiplied;
+
+half sdfRect(half2 p, half4 r) {
+  r.xy = (p.x > 0.0) ? r.xy : r.zw;
+  r.x  = (p.y > 0.0) ? r.x  : r.y;
+  half2 q = abs(p) - size + r.x;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r.x;
+}
+
+half4 srcOver(half4 src, half4 dst) {
+    half3 outRGB = (src.rgb + dst.rgb * (1.0 - src.a));
+    float outA = src.a + (1.0 - src.a) * dst.a;
+    return half4(outRGB, outA);
+}
+
+half4 main(in float2 fragCoord) {
+  half2 p = fragCoord - center;
+  half sdRaw = sdfRect(p, radius);
+  half2 uv = fragCoord;
+  // past the edge the lens goes on as at the edge: the outline clips it, but a downsampled glass is upscaled over it
+  half sd = min(sdRaw, 0.0);
+  half sdX = sdfRect(p + half2(1.0, 0.0), radius);
+  half sdY = sdfRect(p + half2(0.0, 1.0), radius);
+
+  half n_cos = max(thickness + sd, 0.0) / thickness;
+  half n_cos2 = n_cos * n_cos;
+  half n_sin = sqrt(1.0 - n_cos2);
+  half2 normal_xy = half2((sdX - sdRaw) * n_cos, (sdY - sdRaw) * n_cos);
+  half ca = cos(refract_angle), sa = sin(refract_angle);
+  normal_xy = half2(normal_xy.x * ca - normal_xy.y * sa, normal_xy.x * sa + normal_xy.y * ca);
+  half3 normal = normalize(half3(normal_xy, n_sin));
+
+  half3 refract_vec = refract(half3(0.0, 0.0, -1.0), normal, 1.0 / refract_index);
+  half h = sd < -thickness ? thickness : sqrt(sd * (-2.0 * thickness - sd));
+  half refract_length = (h + 8.0 * thickness) / -refract_vec.z;
+
+  uv += refract_vec.xy * refract_length * refract_intensity;
+  // on a small shape the edge samples past the far side: stay within the shape, whatever the grid of a downsampled node
+  uv = clamp(uv, center - size + 0.5, center + size - 0.5);
+
+  return srcOver(half4(foreground_color_premultiplied), img.eval(uv));
 }
 """
 
 @androidx.annotation.RequiresApi(33)
-private fun rimOn(inner: AndroidRenderEffect, w: Int, h: Int, pad: Int, corner: Float): AndroidRenderEffect {
-    val sh = RuntimeShader(RIM_SRC)
-    sh.setFloatUniform("box", pad.toFloat(), pad.toFloat(), (pad + w).toFloat(), (pad + h).toFloat())
-    sh.setFloatUniform("radius", corner)
-    sh.setFloatUniform("band", RIM_BAND * minOf(w, h) / 2f)
-    return AndroidRenderEffect.createChainEffect(AndroidRenderEffect.createRuntimeShaderEffect(sh, "content"), inner)
+private fun lensOn(inner: AndroidRenderEffect, w: Int, h: Int, pad: Int, corner: Float, thickness: Float): AndroidRenderEffect {
+    val sh = RuntimeShader(LENS_SRC)
+    sh.setFloatUniform("center", pad + w / 2f, pad + h / 2f)
+    sh.setFloatUniform("size", w / 2f, h / 2f)
+    sh.setFloatUniform("radius", corner, corner, corner, corner)
+    sh.setFloatUniform("thickness", thickness.coerceAtMost(minOf(w, h) / 5f).coerceAtLeast(1f))
+    sh.setFloatUniform("refract_index", REFRACT_INDEX)
+    sh.setFloatUniform("refract_intensity", REFRACT_INTENSITY)
+    sh.setFloatUniform("refract_angle", REFRACT_ANGLE)
+    sh.setFloatUniform("foreground_color_premultiplied", 0f, 0f, 0f, 0f)   // الصبغة ترسمها frostPill
+    return AndroidRenderEffect.createChainEffect(AndroidRenderEffect.createRuntimeShaderEffect(sh, "img"), inner)
 }
 
-// تمويه + تشبع (+ ثني الحافة من أندرويد 13). التمويه أولاً ثم التشبع، مثل HushGram
 @androidx.annotation.RequiresApi(31)
-private fun frostFx(blur: Float, w: Int, h: Int, pad: Int, corner: Float): androidx.compose.ui.graphics.RenderEffect {
+private fun frostFx(blur: Float, w: Int, h: Int, pad: Int, corner: Float, thickness: Float): androidx.compose.ui.graphics.RenderEffect {
     val cm = ColorMatrix().apply { setSaturation(SATURATION) }
     val sat = AndroidRenderEffect.createColorFilterEffect(ColorMatrixColorFilter(cm))
     val bl = AndroidRenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP)
     var fx = AndroidRenderEffect.createChainEffect(sat, bl)
     if (Build.VERSION.SDK_INT >= 33) {
-        try { fx = rimOn(fx, w, h, pad, corner) } catch (_: Throwable) { }
+        try { fx = lensOn(fx, w, h, pad, corner, thickness) } catch (_: Throwable) { }
     }
     return fx.asComposeRenderEffect()
 }
 
-// طبقة الزجاج فوق الخلفية المموّهة: صبغة داكنة (dark tint) + لمعة من فوق تتلاشى + حد رفيع لامع
+// لمعة الحواف (GlassRim): هلال = الشكل ناقص نسخة منه مزاحة باتجاه الضوء. فوق أقوى من تحت
+fun Modifier.glassRim(shape: Shape, dark: Boolean = true): Modifier = this.drawWithCache {
+    val full = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
+    val d = 0.55.dp.toPx()
+    fun crescent(dy: Float): Path {
+        val moved = Path().apply { addPath(full, Offset(0f, dy)) }
+        return Path().apply { op(full, moved, PathOperation.Difference) }
+    }
+    val top = crescent(d); val bottom = crescent(-d)
+    val cTop = if (dark) Color.White.copy(alpha = 0x20 / 255f) else Color.White
+    val cBottom = if (dark) Color.White.copy(alpha = 0x14 / 255f) else Color.White
+    onDrawWithContent { drawContent(); drawPath(top, cTop); drawPath(bottom, cBottom) }
+}
+
 fun Modifier.frostPill(shape: Shape): Modifier = this
-    .background(Color(0xFF14141A).copy(alpha = 0.34f), shape)
-    .background(Brush.verticalGradient(listOf(Color.White.copy(0.20f), Color.White.copy(0.03f))), shape)
-    .border(1.dp, Brush.linearGradient(listOf(Color.White.copy(0.62f), Color.White.copy(0.10f), Color.White.copy(0.36f))), shape)
+    .background(GlassTintDark.copy(alpha = GLASS_TINT_ALPHA), shape)
+    .glassRim(shape)
 
 // عنصر زجاجي: rect مكانه بالشاشة، cornerDp نصف القطر (سالب = كبسولة كاملة)،
 // alphaFn شفافية حية من حالة الواجهة، live مكانه الحي (يتبع انزلاق وتصغير الزر وقت الضغط)
@@ -181,8 +237,9 @@ private fun FrostLayer(
     val half = minOf(w, h) / 2f
     val cr = (if (item.cornerDp >= 0f) with(density) { item.cornerDp.dp.toPx() } else half).coerceAtMost(half)
     val blurPx = with(density) { BLUR_DP.dp.toPx() }
-    val fx = remember(w, h, cr, pad, blurPx) {
-        if (Build.VERSION.SDK_INT >= 31) frostFx(blurPx, w, h, pad, cr) else null
+    val thick = with(density) { THICKNESS_DP.dp.toPx() }
+    val fx = remember(w, h, cr, pad, blurPx, thick) {
+        if (Build.VERSION.SDK_INT >= 31) frostFx(blurPx, w, h, pad, cr, thick) else null
     }
     if (fx == null) return
     Box(
@@ -320,11 +377,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.glassChevron() {
 
 // نفس طبقة الفروستد لكن تتبع الثيم: داكن = صبغة سودا خفيفة، فاتح = صبغة بيضا
 fun Modifier.frostTint(shape: Shape, dark: Boolean): Modifier = this
-    .background((if (dark) Color(0xFF14141A) else Color.White).copy(alpha = if (dark) 0.34f else 0.42f), shape)
-    .background(Brush.verticalGradient(listOf(Color.White.copy(if (dark) 0.20f else 0.38f), Color.White.copy(0.03f))), shape)
-    .border(1.dp, Brush.linearGradient(
-        if (dark) listOf(Color.White.copy(0.62f), Color.White.copy(0.10f), Color.White.copy(0.36f))
-        else listOf(Color.White.copy(0.9f), Color.Black.copy(0.06f), Color.White.copy(0.6f))), shape)
+    .background((if (dark) GlassTintDark else Color.White).copy(alpha = GLASS_TINT_ALPHA), shape)
+    .glassRim(shape, dark)
 
 // قائمة الضغطة الطويلة (مشاركة / إعادة تسمية / حذف) بفروستد جلاس: لقطة حقيقية من النافذة (PixelCopy) مصغّرة 1/8
 // فتصير ناعمة كتمويه، بتشبع 1.5، ونرسمها خلف القائمة بمكانها الصحيح، وفوقها الصبغة واللمعة والحد.
@@ -357,7 +411,7 @@ fun FrostLongMenu(anchor: Offset, items: List<LongItem>, onDismiss: () -> Unit) 
         } catch (_: Throwable) { }
     }
     val snapImg = remember(snap) { snap?.asImageBitmap() }
-    val sat = remember { androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.5f) } }
+    val sat = remember { androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(SATURATION) } }
     val pos = remember(anchor) { mutableStateOf(IntOffset.Zero) }
     val provider = remember(anchor) {
         object : androidx.compose.ui.window.PopupPositionProvider {

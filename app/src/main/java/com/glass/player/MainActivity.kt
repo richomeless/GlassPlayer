@@ -351,7 +351,7 @@ private val GlassStroke = Brush.linearGradient(listOf(Color.White.copy(0.75f), C
 // زجاج مضبب حقيقي: تمويه قوي مع رفع التشبع زي زجاج iOS (يشتغل من أندرويد 12)
 @androidx.annotation.RequiresApi(31)
 fun frostEffect(radius: Float): androidx.compose.ui.graphics.RenderEffect {
-    val cm = android.graphics.ColorMatrix().apply { setSaturation(1.7f) }
+    val cm = android.graphics.ColorMatrix().apply { setSaturation(3f) }
     val sat = android.graphics.RenderEffect.createColorFilterEffect(android.graphics.ColorMatrixColorFilter(cm))
     val blur = android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP)
     return android.graphics.RenderEffect.createChainEffect(sat, blur).asComposeRenderEffect()
@@ -746,7 +746,7 @@ fun SettingsDialog(mode: Int, style: Int, onMode: (Int) -> Unit, onStyle: (Int) 
 fun Modifier.glass(r: Dp = 24.dp, clipContent: Boolean = true): Modifier = composed {
     val pal = LocalPal.current
     val shape = RoundedCornerShape(r)
-    (if (clipContent) Modifier.clip(shape) else Modifier).background(pal.glassFill, shape).border(1.dp, pal.glassStroke, shape)
+    (if (clipContent) Modifier.clip(shape) else Modifier).frostTint(shape, pal.dark)
 }
 
 // هزة خفيفة: نجرب هزة النظام أول، وإذا ما اشتغلت نجرب الاهتزاز المباشر
@@ -2482,7 +2482,8 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
     val hdrAnim = animateFloatAsState(if (br.headerHidden) hdrPx else 0f, tween(230, easing = FastOutSlowInEasing), label = "hdrOff")
     LaunchedEffect(Unit) { snapshotFlow { hdrAnim.value }.collect { br.headerOff = it } }
     val layer = rememberGraphicsLayer()
-    val frost = remember { if (Build.VERSION.SDK_INT >= 31) frostEffect(110f) else null }
+    val headerBlurPx = with(androidx.compose.ui.platform.LocalDensity.current) { 38.34.dp.toPx() }
+    val frost = remember(headerBlurPx) { if (Build.VERSION.SDK_INT >= 31) frostEffect(headerBlurPx) else null }
     var menuMore by remember { mutableStateOf(false) }
     var menuSort by remember { mutableStateOf(false) }
     var menuBr by remember { mutableStateOf(false) }
@@ -2684,7 +2685,7 @@ fun App(player: Player?, inPip: Boolean, openReq: Int, themeMode: Int, themeStyl
                         .graphicsLayer { renderEffect = if (webShown()) null else frost; clip = true }
                         .drawBehind { if (!webShown()) drawLayer(layer) })
                     Box(Modifier.fillMaxSize().drawBehind { if (webShown()) drawRect(pal.bg1.copy(alpha = 0.9f)) })
-                    Box(Modifier.fillMaxSize().background(pal.headerTint))
+                    Box(Modifier.fillMaxSize().background((if (pal.dark) GlassTintDark else Color.White).copy(alpha = GLASS_TINT_ALPHA)))
                     // حافة الهيدر السفلية: مذنّب متوهج متغير الألوان وذيل يتلاشى
                     Box(Modifier.align(Alignment.BottomCenter).offset(y = 30.dp).fillMaxWidth().height(60.dp).drawBehind {
                         val yb = size.height / 2f
